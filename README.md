@@ -81,7 +81,7 @@ AutoReconnect=1
 ```
 
 - **Headphones:** use `default` or a unique part of the Windows playback device name. The first matching device wins.
-- **OBS or Discord:** set `Device` to the cable's playback endpoint, for example `CABLE Input`. In OBS add an **Audio Input Capture** source and choose the recording endpoint, for example `CABLE Output`. In Discord choose that recording endpoint as the input. A virtual cable must already be installed for this route.
+- **OBS or Discord:** set `Device` to the cable's playback endpoint, for example `CABLE output`. In OBS add an **Audio Input Capture** source and choose the recording endpoint, for example `CABLE Output`. In Discord choose that recording endpoint as the input or stream the game. A virtual cable must already be installed for this route. Virtual cable or default headphones will be picked up by discord screenshare.
 - **Check the result:** look for `WASAPI output started` in the log. If you hear an echo, turn off duplicate monitoring in your recording software. For timing-sensitive playing, listen directly through the ASIO interface.
 
 > [!IMPORTANT]
@@ -99,6 +99,7 @@ The baseline is [mdias/rs_asio at 3538497](https://github.com/mdias/rs_asio/comm
 | Independent device clocks | Handled by the external routing setup | Queue feedback and a 129-tap stereo resampler |
 | Windows stream recovery | Depends on external routing | Optional reconnection every 1.5 seconds |
 | Diagnostics | Driver enumeration and setup logs | Driver list, optional debug trace and session statistics |
+| and other fixes including the exit stall |
 
 ### Other changes in this fork
 
@@ -109,18 +110,18 @@ The baseline is [mdias/rs_asio at 3538497](https://github.com/mdias/rs_asio/comm
 
 ## Measurements
 
-The original project has no equivalent built-in Windows mirror to benchmark. The following measurements compare **two RSASIO+ builds** on one setup with a 48 kHz source, 64-frame ASIO blocks and a 10 ms WASAPI period.
+The original project has no equivalent built-in Windows mirror to benchmark. The following measurements**RSASIO+ build 1.0.2** on one setup with a 48 kHz source, 64-frame ASIO blocks and a 10 ms WASAPI period.
 
-| Windows stream metric | 1.01 | 1.02 |
+| Windows stream metric | 1.02 |
 | --- | ---: | ---: |
-| Stream duration | 8 min 02 s | 16 min 28 s |
-| Starting queue target | 14.69 ms | 12.65 ms |
-| Final queue target | 12.69 ms | 12.15 ms |
-| Mean software reserve after rendering | 3.11 ms | 2.19 ms |
-| Underrun events / affected frames | 1 / 128 | 3 / 273 |
-| Frames dropped / discarded | 0 / 0 | 0 / 0 |
+| Stream duration | 16 min 28 s |
+| Starting queue target | 12.65 ms |
+| Final queue target | 12.15 ms |
+| Mean software reserve after rendering | 2.19 ms |
+| Underrun events / affected frames | 3 / 273 |
+| Frames dropped / discarded | 0 / 0 |
 
-The mean reserve fell by **0.91 ms (29%)** using unrounded log values. Underrun frames per minute rose slightly from **15.9 to 16.6**. The sessions differed in duration and workload. These logs measure queued audio only. They cannot establish an improvement in instrument-to-headphone latency or native ASIO performance over upstream.
+
 
 ## Tuning and troubleshooting
 

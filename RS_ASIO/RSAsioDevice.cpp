@@ -23,6 +23,7 @@ HRESULT STDMETHODCALLTYPE RSAsioDevice::QueryInterface(REFIID riid, void **ppvOb
 {
 	if (!ppvObject)
 		return E_POINTER;
+	*ppvObject = nullptr;
 
 	if (riid == __uuidof(IMMEndpoint))
 	{
@@ -37,6 +38,7 @@ HRESULT STDMETHODCALLTYPE RSAsioDevice::Activate(REFIID iid, DWORD dwClsCtx, PRO
 {
 	if (!ppInterface)
 		return E_POINTER;
+	*ppInterface = nullptr;
 
 	if (iid == __uuidof(IAudioClient) || iid == __uuidof(IAudioClient2) || iid == __uuidof(IAudioClient3))
 	{
@@ -54,6 +56,10 @@ HRESULT STDMETHODCALLTYPE RSAsioDevice::Activate(REFIID iid, DWORD dwClsCtx, PRO
 
 HRESULT STDMETHODCALLTYPE RSAsioDevice::OpenPropertyStore(DWORD stgmAccess, IPropertyStore **ppProperties)
 {
+	if (!ppProperties)
+		return E_POINTER;
+	*ppProperties = nullptr;
+
 	if (stgmAccess != STGM_READ)
 		return E_FAIL;
 
@@ -66,10 +72,13 @@ HRESULT STDMETHODCALLTYPE RSAsioDevice::GetId(LPWSTR *ppstrId)
 {
 	if (!ppstrId)
 		return E_POINTER;
+	*ppstrId = nullptr;
 
 	const size_t numCharacters = m_Id.length();
 	const size_t numBytes = (numCharacters + 1) * sizeof(*m_Id.c_str());
 	LPWSTR str = (LPWSTR)CoTaskMemAlloc(numBytes);
+	if (!str)
+		return E_OUTOFMEMORY;
 	memcpy(str, m_Id.c_str(), numBytes);
 
 	*ppstrId = str;

@@ -51,7 +51,7 @@ public:
 			DWORD oldProtect = 0;
 			if (!VirtualProtect(m_Blob, m_Size, PAGE_EXECUTE, &oldProtect))
 			{
-				VirtualFree(m_Blob, m_Size, MEM_RELEASE);
+				VirtualFree(m_Blob, 0, MEM_RELEASE);
 				m_Blob = nullptr;
 			}
 		}
@@ -61,7 +61,7 @@ public:
 	{
 		if (m_Blob)
 		{
-			VirtualFree(m_Blob, m_Size, MEM_RELEASE);
+			VirtualFree(m_Blob, 0, MEM_RELEASE);
 		}
 	}
 

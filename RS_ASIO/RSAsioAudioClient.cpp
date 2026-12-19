@@ -9,6 +9,7 @@
 #include "RSAsioAudioCaptureClient.h"
 #include "AudioProcessing.h"
 #include "Configurator.h"
+#include "WasapiStreamOutput.h"
 
 RSAsioAudioClient::RSAsioAudioClient(RSAsioDevice& asioDevice)
 	: m_AsioDevice(asioDevice)
@@ -100,6 +101,14 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 	if (FAILED(IsFormatSupported(ShareMode, pFormat, nullptr)))
 		return AUDCLNT_E_UNSUPPORTED_FORMAT;
 
+	const bool isFloat = pFormat->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+		reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(pFormat)->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+	if (!AsioSampleTypeFromFormat(&m_gameSampleType, pFormat->wBitsPerSample, isFloat))
+		return AUDCLNT_E_UNSUPPORTED_FORMAT;
+	m_gameSampleBytes = GetAsioSampleTypeNumBytes(m_gameSampleType);
+	if (!m_gameSampleBytes || !pFormat->nChannels || pFormat->nBlockAlign != m_gameSampleBytes * pFormat->nChannels)
+		return AUDCLNT_E_UNSUPPORTED_FORMAT;
+
 	if (m_AsioSharedHost.SetSamplerate(pFormat->nSamplesPerSec) != ASE_OK)
 		return E_FAIL;
 
@@ -163,7 +172,6 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 	if (pFormat->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
 	{
 		m_WaveFormat = *(WAVEFORMATEXTENSIBLE*)pFormat;
-		m_WaveFormatIsFloat = (m_WaveFormat.SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
 	}
 	else
 	{
@@ -212,6 +220,22 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 	memset(m_frontBuffer.data(), 0, m_frontBuffer.size());
 	memset(m_backBuffer.data(), 0, m_backBuffer.size());
 
+	// Optional independent WASAPI stream output. It receives the processed mix
+	// from the callback and never participates in the ASIO device's render path.
+	if (m_AsioDevice.GetConfig().isOutput)
+	{
+		const DWORD maxCallbackFrames = asioNumFrames;
+		const RSStreamOutputConfig& streamConfig = GetStreamOutputConfig();
+		if (streamConfig.enabled && streamConfig.windowsAudio)
+		{
+			std::unique_ptr<WasapiStreamOutput> stream(new WasapiStreamOutput());
+			if (stream->Initialize(streamConfig.device, m_AsioSampleRate, streamConfig.bufferMilliseconds,
+				streamConfig.volumePercent, maxCallbackFrames, streamConfig.periodMilliseconds,
+				streamConfig.adaptiveLatency, streamConfig.rawMode, streamConfig.statistics, streamConfig.autoReconnect))
+				m_StreamOutput = std::move(stream);
+		}
+	}
+
 	if (m_ResamplingEnabled)
 	{
 		const WORD nChannels = pFormat->nChannels;
@@ -220,7 +244,7 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 		m_ResampleOutputBuffer.resize((std::max<DWORD>)(asioNumFrames, allocFrames) * nChannels, 0.0f);
 		ResetResamplerState();
 	}
-	
+
 	m_UsingEventHandle = useEventCallback;
 	m_IsInitialized = true;
 	m_BuffersWereSwapped = false;
@@ -320,7 +344,8 @@ HRESULT RSAsioAudioClient::IsFormatSupported(AUDCLNT_SHAREMODE ShareMode, const 
 	}
 
 	// check channels
-	if (pFormat->nChannels > m_AsioDevice.GetNumWasapiChannels())
+	if ((pFormat->wFormatTag == WAVE_FORMAT_EXTENSIBLE && pFormat->cbSize < sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)) ||
+		pFormat->nChannels > m_AsioDevice.GetNumWasapiChannels())
 	{
 		rslog::error_ts() << "  unsupported number of channels: " << pFormat->nChannels << std::endl;
 		return AUDCLNT_E_UNSUPPORTED_FORMAT;
@@ -345,6 +370,9 @@ HRESULT RSAsioAudioClient::GetMixFormat(WAVEFORMATEX **ppDeviceFormat)
 {
 	if (!ppDeviceFormat)
 		return E_POINTER;
+	*ppDeviceFormat = nullptr;
+	if (!m_AsioSharedHost.IsValid())
+		return AUDCLNT_E_DEVICE_INVALIDATED;
 
 	ASIOSampleRate sampleRate = 0.0;
 	if (m_AsioSharedHost.GetDriver()->getSampleRate(&sampleRate) != ASE_OK)
@@ -356,6 +384,8 @@ HRESULT RSAsioAudioClient::GetMixFormat(WAVEFORMATEX **ppDeviceFormat)
 		reportedRate = targetGameRate;
 
 	WAVEFORMATEX* fmt = (WAVEFORMATEX*)CoTaskMemAlloc(sizeof(WAVEFORMATEX));
+	if (!fmt)
+		return E_OUTOFMEMORY;
 	fmt->wFormatTag = WAVE_FORMAT_PCM;
 	fmt->nChannels = m_AsioDevice.GetNumWasapiChannels();
 	fmt->wBitsPerSample = 16;
@@ -405,22 +435,25 @@ HRESULT RSAsioAudioClient::Start()
 	if (m_IsStarted)
 		return AUDCLNT_E_NOT_STOPPED;
 
+	if (m_StreamOutput)
+		m_StreamOutput->Start();
 	{
-		std::lock_guard<std::mutex> g2(m_bufferMutex);
-		if (m_ResamplingEnabled)
-		{
-			ResetResamplerState();
-		}
+		std::lock_guard<std::mutex> lock(m_bufferMutex);
+		if (m_ResamplingEnabled) ResetResamplerState();
+		if (m_CaptureClient) m_CaptureClient->ResetPending(false);
+		m_skippedBufferSwitches.store(0, std::memory_order_relaxed);
+		m_IsStarted = true;
 	}
-
-	m_IsStarted = true;
-	m_IsFirstBuffer = true;
-	m_dbgNumBufferSwitches = 0;
 
 	// start ASIO streaming
 	if (m_AsioSharedHost.Start() != ASE_OK)
 	{
-		m_IsStarted = false;
+		{
+			std::lock_guard<std::mutex> lock(m_bufferMutex);
+			m_IsStarted = false;
+		}
+		if (m_StreamOutput)
+			m_StreamOutput->Stop();
 		return E_FAIL;
 	}
 
@@ -439,10 +472,18 @@ HRESULT RSAsioAudioClient::Stop()
 		m_AsioSharedHost.Stop();
 	}
 
-	// just in case calls to SwapBufers are still pending etc...
-	std::lock_guard<std::mutex> g2(m_bufferMutex);
+	// Quiesce a shared driver callback before stopping the stream worker.
+	{
+		std::lock_guard<std::mutex> g2(m_bufferMutex);
+		m_IsStarted = false;
+	}
 
-	m_IsStarted = false;
+	if (m_StreamOutput)
+		m_StreamOutput->Stop();
+	const uint64_t skipped = m_skippedBufferSwitches.exchange(0, std::memory_order_relaxed);
+	if (skipped > 0)
+		rslog::info_ts() << m_AsioDevice.GetIdRef() << " skipped " << skipped
+			<< " ASIO buffer callbacks because the audio buffer was busy" << std::endl;
 
 	return S_OK;
 }
@@ -457,11 +498,11 @@ HRESULT RSAsioAudioClient::Reset()
 	if (m_IsStarted)
 		return AUDCLNT_E_NOT_STOPPED;
 
-	if (m_ResamplingEnabled)
-	{
-		std::lock_guard<std::mutex> g2(m_bufferMutex);
-		ResetResamplerState();
-	}
+	std::lock_guard<std::mutex> lock(m_bufferMutex);
+	m_BuffersWereSwapped = false;
+	if (m_RenderClient) m_RenderClient->ResetPending(true);
+	if (m_CaptureClient) m_CaptureClient->ResetPending(false);
+	if (m_ResamplingEnabled) ResetResamplerState();
 
 	return S_OK;
 }
@@ -562,15 +603,18 @@ HRESULT RSAsioAudioClient::InitializeSharedAudioStream(DWORD StreamFlags, UINT32
 	return E_NOTIMPL;
 }
 
-void RSAsioAudioClient::SwapBuffers()
+void RSAsioAudioClient::SubmitBuffer(bool silent)
 {
-	std::lock_guard<std::mutex> g(m_bufferMutex);
+	if (silent) memset(m_backBuffer.data(), 0, m_backBuffer.size());
+	std::lock_guard<std::mutex> lock(m_bufferMutex);
+	SwapBuffersLocked();
+	m_BuffersWereSwapped = true;
+}
+
+void RSAsioAudioClient::SwapBuffersLocked()
+{
 	std::swap(m_frontBuffer, m_backBuffer);
 	std::swap(m_frontBufferFrames, m_backBufferFrames);
-	m_BuffersWereSwapped = true;
-
-	if (m_dbgNumBufferSwitches < 3)
-		rslog::info_ts() << m_AsioDevice.GetIdRef() << " " << __FUNCTION__ << std::endl;
 }
 
 static inline float CubicHermiteInterpolate(float y0, float y1, float y2, float y3, float t)
@@ -580,36 +624,25 @@ static inline float CubicHermiteInterpolate(float y0, float y1, float y2, float 
 	const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
 	const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
 
-	float out = ((c3 * t + c2) * t + c1) * t + c0;
-	if (out > 1.0f)
-		out = 1.0f;
-	else if (out < -1.0f)
-		out = -1.0f;
-	return out;
+	// Keep floating-point headroom. Integer destinations are saturated by the
+	// format converter at the final PCM boundary; clipping here would distort
+	// interpolation overshoot and would also affect the independent stream copy.
+	return ((c3 * t + c2) * t + c1) * t + c0;
 }
 
 void RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx)
 {
-	// NOTE: we shouldn't need to lock the m_controlMutex to read stuff like m_IsStarted
-	// because calls to Start() should have these members set already, and calls to Stop()
-	// should have the driver wait for any pending call to OnAsioBufferSwitch anyway.
-
 	if (!m_bufferMutex.try_lock())
 	{
-		rslog::info_ts() << m_AsioDevice.GetIdRef() << " " << __FUNCTION__ << " - failed to get lock first time. This might be harmless, but if we freeze here this is likely related" << std::endl;
-		m_bufferMutex.lock();
+		m_skippedBufferSwitches.fetch_add(1, std::memory_order_relaxed);
+		return;
 	}
 
 	std::lock_guard<std::mutex> g(m_bufferMutex, std::adopt_lock);
 
 	const bool isOutput = m_AsioDevice.GetConfig().isOutput;
-	const bool isInput = !isOutput;
 
-	if (!m_IsStarted)
-	{
-		memset(m_frontBuffer.data(), 0, m_frontBuffer.size());
-		return;
-	}
+	if (!m_IsStarted) return;
 
 	// sanity check
 	if (isOutput)
@@ -623,17 +656,12 @@ void RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx)
 			return;
 	}
 
-	// get game sample type
-	ASIOSampleType gameSampleType = ASIOSTFloat32LSB;
-	if (!AsioSampleTypeFromFormat(&gameSampleType, m_WaveFormat.Format.wBitsPerSample, m_WaveFormatIsFloat))
-		return;
-	const WORD gameSampleTypeSize = GetAsioSampleTypeNumBytes(gameSampleType);
-	if (!gameSampleTypeSize)
-		return;
+	const auto gameSampleType = m_gameSampleType;
+	const WORD gameSampleTypeSize = m_gameSampleBytes;
 
 	// check if and how we want to do software volume processing
 	float fSoftwareVolumeScalar = 1.0f;
-	bool doSoftwareVolume = m_AsioDevice.GetSoftwareVolumeScalar(&fSoftwareVolumeScalar);
+	const bool doSoftwareVolume = m_AsioDevice.GetSoftwareVolumeScalar(&fSoftwareVolumeScalar) && fSoftwareVolumeScalar != 1.0f;
 
 	if (m_ResamplingEnabled)
 	{
@@ -722,6 +750,10 @@ void RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx)
 
 				m_ResamplePhase += step;
 			}
+
+			// Capture the final host mix after software volume and ASIO-rate resampling.
+			if (m_StreamOutput)
+				m_StreamOutput->PushFloatInterleaved(m_ResampleOutputBuffer.data(), asioNumFrames, nChannels);
 
 			const DWORD consumedFrames = (std::min<DWORD>)((DWORD)m_ResamplePhase, m_OutputFifoFrames);
 			m_ResamplePhase -= (double)consumedFrames;
@@ -844,15 +876,16 @@ void RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx)
 	}
 	else if (isOutput)
 	{
-		// no need to do software volume if we're streaming silence
-		if (m_BuffersWereSwapped)
-		{
-			if (doSoftwareVolume)
-			{
-				const DWORD totalSamples = m_bufferNumFrames * m_WaveFormat.Format.nChannels;
-				AudioProcessing::DoSoftwareVolumeDsp(m_frontBuffer.data(), gameSampleType, totalSamples, fSoftwareVolumeScalar);
-			}
-		}
+		if (!m_BuffersWereSwapped)
+			memset(m_frontBuffer.data(), 0, m_frontBuffer.size());
+		else if (doSoftwareVolume)
+			AudioProcessing::DoSoftwareVolumeDsp(m_frontBuffer.data(), gameSampleType,
+				m_bufferNumFrames * m_WaveFormat.Format.nChannels, fSoftwareVolumeScalar);
+
+		// No resampling is active, so this is the final mix at the ASIO sample rate.
+		if (m_StreamOutput)
+			m_StreamOutput->PushFromAudio(m_frontBuffer.data(), gameSampleType, m_bufferNumFrames,
+				m_WaveFormat.Format.nChannels, m_WaveFormat.Format.nBlockAlign);
 
 		for (DWORD asioCh = 0; asioCh < m_ChannelMap.size(); ++asioCh)
 		{
@@ -871,11 +904,6 @@ void RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx)
 							m_bufferNumFrames,
 							(BYTE*)bufferInfo->buffers[buffIdx], asioChannelInfo->type, asioSampleTypeSize
 						);
-					}
-					else
-					{
-						// output silence to unassigned channels
-						memset(bufferInfo->buffers[buffIdx], 0, asioSampleTypeSize * m_bufferNumFrames);
 					}
 				}
 			}
@@ -915,54 +943,17 @@ void RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx)
 		}
 	}
 
-	if (m_IsStarted)
+	// Publish once per pending buffer, with the timestamp and data under one lock.
+	bool signal = m_CaptureClient && m_CaptureClient->NotifyNewBuffer();
+	if (m_RenderClient && (m_ResamplingEnabled
+		? m_PendingRenderNotify && m_OutputFifoFrames < m_bufferNumFrames + 2
+		: m_BuffersWereSwapped))
 	{
-		if (m_CaptureClient)
-		{
-			m_CaptureClient->NotifyNewBuffer();
-		}
-
-		bool signalApplicationAboutNewBuffer = false;
-		if (isOutput && m_ResamplingEnabled)
-		{
-			if (m_PendingRenderNotify && m_OutputFifoFrames < m_bufferNumFrames + 2)
-			{
-				m_PendingRenderNotify = false;
-				if (m_RenderClient)
-				{
-					m_RenderClient->NotifyNewBuffer();
-				}
-				signalApplicationAboutNewBuffer = true;
-			}
-		}
-		else
-		{
-			if (m_RenderClient)
-			{
-				m_RenderClient->NotifyNewBuffer();
-			}
-			// NOTE(1): we cannot notify the application multiple times otherwise it will ask for all those
-			// buffers and since we don't save old buffers, it will eventually error out. Some interfaces
-			// will trigger this behavior quickly.
-			// NOTE(2): for input we want to force signal the app for the first incoming buffer.
-			signalApplicationAboutNewBuffer = m_BuffersWereSwapped || (isInput && m_IsFirstBuffer);
-		}
-
-		if (m_dbgNumBufferSwitches < 3)
-		{
-			++m_dbgNumBufferSwitches;
-		}
-
-		m_BuffersWereSwapped = false;
-		m_IsFirstBuffer = false;
-
-		// notifying the host application should be the last thing we do
-		const bool signalEvent = (m_UsingEventHandle && m_EventHandle && signalApplicationAboutNewBuffer);
-		if (signalEvent)
-		{
-			SetEvent(m_EventHandle);
-		}
+		signal = m_RenderClient->NotifyNewBuffer();
+		m_PendingRenderNotify = false;
 	}
+	m_BuffersWereSwapped = false;
+	if (signal && m_UsingEventHandle && m_EventHandle) SetEvent(m_EventHandle);
 }
 
 void RSAsioAudioClient::UpdateChannelMap()
@@ -985,7 +976,7 @@ void RSAsioAudioClient::UpdateChannelMap()
 		WORD srcChannel = 0;
 		while (i < m_ChannelMap.size() && srcChannel < numRequestedChannels)
 		{
-			m_ChannelMap[i] = srcChannel;
+			m_ChannelMap[i] = srcChannel % numBufferChannels;
 			++srcChannel;
 			++i;
 		}
@@ -998,7 +989,7 @@ void RSAsioAudioClient::UpdateChannelMap()
 			{
 				// don't overwrite primary base channel
 				if (m_ChannelMap[i] == -1)
-					m_ChannelMap[i] = srcChannel;
+					m_ChannelMap[i] = srcChannel % numBufferChannels;
 				++srcChannel;
 				++i;
 			}

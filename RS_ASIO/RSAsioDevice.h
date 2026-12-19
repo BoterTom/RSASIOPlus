@@ -63,8 +63,6 @@ private:
 	Config m_Config;
 
 	AsioSharedHost& m_AsioSharedHost;
-	unsigned m_BaseChannelNumber;
-	unsigned m_NumChannels;
 
 	// Written by COM/game threads, read by the audio callback without locking.
 	// Precompute endpoint amplitude when setting the scalar.

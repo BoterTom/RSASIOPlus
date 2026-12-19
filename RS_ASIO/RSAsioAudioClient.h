@@ -8,6 +8,7 @@ class AsioSharedHost;
 class RSAsioDevice;
 class RSAsioAudioRenderClient;
 class RSAsioAudioCaptureClient;
+class WasapiStreamOutput;
 
 class RSAsioAudioClient : public ComBaseUnknown<IAudioClient3>, protected IAsioBufferSwitchListener
 {
@@ -47,14 +48,15 @@ public:
 
 	std::vector<BYTE>& GetBackBuffer() { return m_backBuffer; }
 	DWORD GetBufferNumFrames() const { return m_bufferNumFrames; }
-	DWORD GetFrontBufferNumFrames() const { return m_frontBufferFrames; }
 	DWORD GetBackBufferNumFrames() const { return m_backBufferFrames; }
-	void SwapBuffers();
+	void SubmitBuffer(bool silent);
 
 protected:
 	virtual void OnAsioBufferSwitch(unsigned buffIdx) override;
 
 private:
+	template<class> friend class RSAsioAudioClientServiceBase;
+	void SwapBuffersLocked();
 	void UpdateChannelMap();
 	void ResetResamplerState();
 
@@ -62,7 +64,8 @@ private:
 	AsioSharedHost& m_AsioSharedHost;
 
 	WAVEFORMATEXTENSIBLE m_WaveFormat;
-	bool m_WaveFormatIsFloat = false;
+	ASIOSampleType m_gameSampleType = ASIOSTFloat32LSB;
+	WORD m_gameSampleBytes = 0;
 
 	bool m_IsInitialized = false;
 	bool m_IsStarted = false;
@@ -71,13 +74,13 @@ private:
 
 	RSAsioAudioRenderClient* m_RenderClient = nullptr;
 	RSAsioAudioCaptureClient* m_CaptureClient = nullptr;
+	std::unique_ptr<WasapiStreamOutput> m_StreamOutput;
 
 	std::vector<BYTE> m_frontBuffer;
 	std::vector<BYTE> m_backBuffer;
 	DWORD m_frontBufferFrames = 0;
 	DWORD m_backBufferFrames = 0;
 	bool m_BuffersWereSwapped = false;
-	bool m_IsFirstBuffer = false;
 
 	bool m_ResamplingEnabled = false;
 	DWORD m_AsioSampleRate = 0;
@@ -88,7 +91,7 @@ private:
 	std::vector<float> m_ResampleInputBuffer;
 	std::vector<float> m_ResampleOutputBuffer;
 
-	unsigned m_dbgNumBufferSwitches;
+	std::atomic<uint64_t> m_skippedBufferSwitches{ 0 };
 
 	std::mutex m_bufferMutex;
 	std::mutex m_controlMutex;

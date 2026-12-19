@@ -165,6 +165,9 @@
     <ClInclude Include="AsioHelpers.h" />
     <ClInclude Include="AsioSharedHost.h" />
     <ClInclude Include="AudioProcessing.h" />
+    <ClInclude Include="AudioRingBuffer.h" />
+    <ClInclude Include="WasapiStreamOutput.h" />
+    <ClInclude Include="PolyphaseResampler.h" />
     <ClInclude Include="ComBaseUnknown.h" />
     <ClInclude Include="crc32.h" />
     <ClInclude Include="DebugWrapperAudioClient.h" />
@@ -177,9 +180,10 @@
     <ClInclude Include="function_traits.h" />
     <ClInclude Include="Log.h" />
     <ClInclude Include="MyUnknown.h" />
+    <ClInclude Include="Version.h" />
+    <ClInclude Include="StreamQueue.h" />
     <ClInclude Include="CabinetIRFix.h" />
     <ClInclude Include="Patcher.h" />
-    <ClInclude Include="Version.h" />
     <ClInclude Include="RSAsioAudioCaptureClient.h" />
     <ClInclude Include="RSAsioAudioClient.h" />
     <ClInclude Include="RSAsioAudioClientServiceBase.h" />
@@ -204,6 +208,7 @@
     <ClCompile Include="AsioHelpers.cpp" />
     <ClCompile Include="AsioSharedHost.cpp" />
     <ClCompile Include="AudioProcessing.cpp" />
+    <ClCompile Include="WasapiStreamOutput.cpp" />
     <ClCompile Include="crc32.cpp" />
     <ClCompile Include="DebugWrapperAudioClient.cpp" />
     <ClCompile Include="DebugWrapperAudioEndpointVolume.cpp" />

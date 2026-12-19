@@ -9,14 +9,12 @@ static void LoadConfigIni(RSConfig& out);
 
 static RSConfig& GetConfig()
 {
-	static RSConfig config;
-	static bool configLoaded = false;
-	if (!configLoaded)
+	static RSConfig config = []()
 	{
-		configLoaded = true;
-		LoadConfigIni(config);
-	}
-
+		RSConfig loaded;
+		LoadConfigIni(loaded);
+		return loaded;
+	}();
 	return config;
 }
 
@@ -24,6 +22,12 @@ unsigned GetGameSampleRate()
 {
 	return GetConfig().gameSampleRate44100 ? 44100 : 48000;
 }
+
+const RSStreamOutputConfig& GetStreamOutputConfig()
+{
+	return GetConfig().streamOutput;
+}
+
 
 static void AddWasapiDevices(RSAggregatorDeviceEnum& rsEnum, bool enableOutputs, bool enableInputs)
 {
@@ -72,65 +76,17 @@ void SetupDeviceEnumerator(RSAggregatorDeviceEnum& rsEnum)
 	AddWasapiDevices(rsEnum, config.enableWasapiOutputs.value_or(false), config.enableWasapiInputs);
 }
 
-static const std::wstring& GetConfigFilePath()
+std::wstring GetConfigFilePath()
 {
-	static std::wstring path;
-	static bool pathComputed = false;
-
-	if (!pathComputed)
-	{
-		path = GetGamePath();
-		path += L"RS_ASIO.ini";
-		pathComputed = true;
-	}
-
-	return path;
+	return GetGamePath() + L"RS_ASIO.ini";
 }
 
 static std::string trimString(const std::string& s)
 {
-	if (s.empty())
-		return s;
-
-	const char p[] = " \t\r\n";
-	size_t start = 0;
-	size_t end = s.length() - 1;
-
-	// find left position to trim
-	for (; start < end; ++start)
-	{
-		bool skip = false;
-		for (int i = 0; i < sizeof(p); ++i)
-		{
-			if (s[start] == p[i])
-			{
-				skip = true;
-				break;
-			}
-		}
-		if (!skip)
-			break;
-	}
-
-	// find right position to trim
-	for (; end > start && end >=1; --end)
-	{
-		bool skip = false;
-		for (int i = 0; i < sizeof(p); ++i)
-		{
-			if (s[end] == p[i])
-			{
-				skip = true;
-				break;
-			}
-		}
-		if (!skip)
-		{
-			break;
-		}
-	}
-
-	return s.substr(start, (end+1) - start);
+	const size_t first = s.find_first_not_of(" \t\r\n");
+	if (first == std::string::npos)
+		return std::string();
+	return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
 }
 
 static std::string toLowerString(const std::string s)
@@ -178,7 +134,11 @@ static bool parseIntString(const std::string& s, int& out)
 
 	try
 	{
-		out = std::stoi(s);
+		size_t parsed = 0;
+		const int value = std::stoi(s, &parsed);
+		if (parsed != s.size())
+			return false;
+		out = value;
 	}
 	catch (...)
 	{
@@ -211,6 +171,7 @@ static void LoadConfigIni(RSConfig& out)
 		SectionAsioIn0,
 		SectionAsioIn1,
 		SectionAsioInMic,
+		SectionStreamOutput,
 	} currentSection = SectionNone;
 
 	bool isOldWasapiCfgMode = true;
@@ -227,6 +188,7 @@ static void LoadConfigIni(RSConfig& out)
 		// new section
 		if (currentLine[0] == '[')
 		{
+			currentSection = SectionNone;
 			size_t pos = currentLine.find(']');
 			if (pos != (currentLine.length()-1))
 			{
@@ -247,6 +209,8 @@ static void LoadConfigIni(RSConfig& out)
 					currentSection = SectionAsioIn1;
 				else if (sectionName == "asio.input.mic")
 					currentSection = SectionAsioInMic;
+				else if (sectionName == "stream.output")
+					currentSection = SectionStreamOutput;
 			}
 		}
 		else if (currentLine[0] == ';' || currentLine[0] == '#')
@@ -476,6 +440,54 @@ static void LoadConfigIni(RSConfig& out)
 							asioInputConfig.enableRefCountHack = v;
 						}
 					}
+				}
+				else if (currentSection == SectionStreamOutput)
+				{
+					auto& stream = out.streamOutput;
+					const char* sectionLabel = "Stream.Output";
+					if (key == "enable" || key == "enabled")
+						parseBoolString(val, stream.enabled);
+					else if (key == "type")
+					{
+						const std::string type = toLowerString(val);
+						stream.windowsAudio = (type == "windowsaudio" || type == "wasapi");
+						if (!stream.windowsAudio)
+							rslog::error_ts() << __FUNCTION__ << " - unsupported " << sectionLabel << " Type: " << val << std::endl;
+					}
+					else if (key == "device")
+						stream.device = val;
+					else if (key == "buffermilliseconds")
+					{
+						int value = 0;
+						if (parseIntString(val, value) && (value == 0 || (value >= 5 && value <= 500)))
+							stream.bufferMilliseconds = (unsigned)value;
+						else
+							rslog::error_ts() << __FUNCTION__ << " - " << sectionLabel << " BufferMilliseconds must be 0 or 5..500" << std::endl;
+					}
+					else if (key == "periodmilliseconds")
+					{
+						int value = 0;
+						if (parseIntString(val, value) && value >= 0 && value <= 100)
+							stream.periodMilliseconds = (unsigned)value;
+						else
+							rslog::error_ts() << __FUNCTION__ << " - " << sectionLabel << " PeriodMilliseconds must be 0..100" << std::endl;
+					}
+					else if (key == "volumepercent")
+					{
+						int value = 0;
+						if (parseIntString(val, value) && value >= 0 && value <= 200)
+							stream.volumePercent = value;
+						else
+							rslog::error_ts() << __FUNCTION__ << " - " << sectionLabel << " VolumePercent must be 0..200" << std::endl;
+					}
+					else if (key == "adaptivelatency")
+						parseBoolString(val, stream.adaptiveLatency);
+					else if (key == "statistics")
+						parseBoolString(val, stream.statistics);
+					else if (key == "autoreconnect")
+						parseBoolString(val, stream.autoReconnect);
+					else if (key == "rawmode")
+						parseBoolString(val, stream.rawMode);
 				}
 			}
 		}

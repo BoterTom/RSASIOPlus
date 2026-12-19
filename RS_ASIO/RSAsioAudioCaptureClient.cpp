@@ -21,12 +21,9 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioCaptureClient::GetBuffer(BYTE **ppData, UIN
 	if (m_WaitingForBufferRelease)
 		return AUDCLNT_E_OUT_OF_ORDER;
 
-	// put the newest input data on the backbuffer
-	m_AsioAudioClient.SwapBuffers();
-
 	bool isDiscontinuity = true;
 	UINT64 backbufferTimestamp = 0;
-	BYTE* backbuffer = GetBackbufferIfPending(true, &backbufferTimestamp, &isDiscontinuity);
+	BYTE* backbuffer = GetBackbufferIfPending(&backbufferTimestamp, &isDiscontinuity);
 
 	*ppData = backbuffer;
 	*pNumFramesToRead = backbuffer ? m_AsioAudioClient.GetBackBufferNumFrames() : 0;
@@ -57,6 +54,7 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioCaptureClient::GetBuffer(BYTE **ppData, UIN
 		*pu64QPCPosition = backbufferTimestamp;
 	}
 
+	if (!backbuffer) return AUDCLNT_S_BUFFER_EMPTY;
 	m_WaitingForBufferRelease = true;
 
 	return S_OK;
@@ -80,12 +78,9 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioCaptureClient::ReleaseBuffer(UINT32 NumFram
 
 HRESULT STDMETHODCALLTYPE RSAsioAudioCaptureClient::GetNextPacketSize(UINT32 *pNumFramesInNextPacket)
 {
-	rslog::info_ts() << __FUNCTION__ << std::endl;
 
 	if (!pNumFramesInNextPacket)
 		return E_POINTER;
 
-	*pNumFramesInNextPacket = m_AsioAudioClient.GetBufferNumFrames();
-
-	return S_OK;
+	return m_AsioAudioClient.GetCurrentPadding(pNumFramesInNextPacket);
 }

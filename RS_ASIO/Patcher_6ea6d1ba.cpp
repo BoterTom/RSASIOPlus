@@ -110,7 +110,7 @@ static void* GenerateFixedProtectVirtualMemoryFn(void* originalFnPtr)
 	DWORD oldProtect = 0;
 	if (!VirtualProtect(fnBytes, numBytes, PAGE_EXECUTE, &oldProtect))
 	{
-		VirtualFree(fnBytes, numBytes, MEM_RELEASE);
+		VirtualFree(fnBytes, 0, MEM_RELEASE);
 		fnBytes = nullptr;
 	}
 

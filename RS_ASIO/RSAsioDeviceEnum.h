@@ -38,6 +38,20 @@ struct RSAsioConfig
 	AsioSharedHost::ResamplingMode resamplingMode = AsioSharedHost::ResamplingMode_Auto;
 };
 
+struct RSStreamOutputConfig
+{
+	bool enabled = false;
+	bool windowsAudio = true;
+	std::string device = "default";
+	unsigned bufferMilliseconds = 15;
+	unsigned periodMilliseconds = 0;
+	int volumePercent = 100;
+	bool adaptiveLatency = false;
+	bool rawMode = false;
+	bool statistics = true;
+	bool autoReconnect = true;
+};
+
 struct RSConfig
 {
 	bool gameSampleRate44100 = false;
@@ -46,6 +60,7 @@ struct RSConfig
 	bool enableAsioOutput = false;
 	bool enableAsioInputs = false;
 	RSAsioConfig asioConfig;
+	RSStreamOutputConfig streamOutput;
 };
 
 class RSAsioDeviceEnum : public RSBaseDeviceEnum

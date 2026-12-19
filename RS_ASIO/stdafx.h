@@ -64,6 +64,8 @@ __CRT_UUID_DECL(IAudioClient3, 0x7ed4ee07, 0x8e67, 0x4cd4, 0x8c,0x1a, 0x2b,0x7a,
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <memory>
+#include <thread>
 
 #include "asio.h"
 #include "Utils.h"

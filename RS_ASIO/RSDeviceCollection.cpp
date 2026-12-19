@@ -126,12 +126,13 @@ void RSDeviceCollection::Clear()
 
 void RSDeviceCollection::RemoveIf(std::function<bool(IMMDevice*)> callback)
 {
-	auto itRemove = std::remove_if(m_Devices.begin(), m_Devices.end(), callback);
-	for (auto it = itRemove; it != m_Devices.end(); ++it)
+	auto end = std::remove_if(m_Devices.begin(), m_Devices.end(), [&](IMMDevice* device)
 	{
-		(*it)->Release();
-	}
-	m_Devices.erase(itRemove, m_Devices.end());
+		if (!callback(device)) return false;
+		device->Release();
+		return true;
+	});
+	m_Devices.erase(end, m_Devices.end());
 }
 
 IMMDevice* RSDeviceCollection::FindById(LPCWSTR id)

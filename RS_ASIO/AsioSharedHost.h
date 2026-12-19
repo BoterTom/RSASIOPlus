@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include "ComBaseUnknown.h"
 
 #include <memory>
@@ -63,8 +65,6 @@ public:
 	unsigned GetNumInputChannels() const { return m_AsioInChannelInfo.size(); }
 	unsigned GetNumOutputChannels() const { return m_AsioOutChannelInfo.size(); }
 
-	void ResetDebugLogAsioBufferSwitches();
-
 private:
 	void DisplayCurrentError() const;
 
@@ -75,7 +75,9 @@ private:
 
 	HMODULE m_Module = nullptr;
 	IAsioDriver* m_Driver = nullptr;
-	ULONG m_StartCount = 0;
+	std::atomic<ULONG> m_StartCount{ 0 };
+	std::atomic<uint64_t> m_DroppedBufferSwitches{ 0 };
+	std::mutex m_StartStopMutex;
 	bool m_PostOutputReady = false;
 	bool m_IsSetup = false;
 	WAVEFORMATEXTENSIBLE m_CurrentWaveFormat;
@@ -98,7 +100,6 @@ private:
 
 	std::unique_ptr<std::thread> m_AsioEventsThread;
 
-	unsigned m_dbgNumBufferSwitches;
 	std::string m_DriverName;
 	std::string m_AsioDllPath;
 	bool m_AsioDllIsAsio4all = false;

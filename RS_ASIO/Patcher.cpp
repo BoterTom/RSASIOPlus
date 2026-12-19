@@ -62,14 +62,16 @@ std::vector<void*> FindBytesOffsets(const BYTE* bytes, size_t numBytes)
 		rslog::error_ts() << "Could not get base module info" << std::endl;
 		return result;
 	}
+	if (!bytes || numBytes == 0 || numBytes > baseModuleInfo.SizeOfImage)
+		return result;
 
 	BYTE* addr = (BYTE*)baseModuleInfo.lpBaseOfDll;
-	const DWORD maxSearchAddr = baseModuleInfo.SizeOfImage - numBytes;
+	const size_t lastOffset = baseModuleInfo.SizeOfImage - numBytes;
 
-	for (DWORD offset = 0; offset < maxSearchAddr; ++offset)
+	for (size_t offset = 0; offset <= lastOffset; ++offset)
 	{
 		bool match = true;
-		for (DWORD i = 0; i < numBytes; ++i)
+		for (size_t i = 0; i < numBytes; ++i)
 		{
 			if (addr[offset + i] != bytes[i])
 			{
@@ -99,8 +101,9 @@ void Patch_CallAbsoluteIndirectAddress(const std::vector<void*>& offsets, void* 
 
 		BYTE* bytes = (BYTE*)offset;
 
+		const size_t patchSize = 5 + numNopsFollowing;
 		DWORD oldProtectFlags = 0;
-		if (!RedirectedVirtualProtect(offset, 6, PAGE_WRITECOPY, &oldProtectFlags))
+		if (!RedirectedVirtualProtect(offset, patchSize, PAGE_WRITECOPY, &oldProtectFlags))
 		{
 			rslog::error_ts() << "Failed to change memory protection" << std::endl;
 		}
@@ -114,8 +117,8 @@ void Patch_CallAbsoluteIndirectAddress(const std::vector<void*>& offsets, void* 
 				bytes[5+i] = 0x90;
 			}
 
-			FlushInstructionCache(GetCurrentProcess(), offset, 5+numNopsFollowing);
-			if (!RedirectedVirtualProtect(offset, 5 + numNopsFollowing, oldProtectFlags, &oldProtectFlags))
+			FlushInstructionCache(GetCurrentProcess(), offset, patchSize);
+			if (!RedirectedVirtualProtect(offset, patchSize, oldProtectFlags, &oldProtectFlags))
 			{
 				rslog::error_ts() << "Failed to restore memory protection" << std::endl;
 			}
@@ -130,8 +133,6 @@ void Patch_CallRelativeAddress(const std::vector<void*>& offsets, void* TargetFn
 	for (void* offset : offsets)
 	{
 		rslog::info_ts() << "Patching call at " << offset << std::endl;
-
-		long targetRelAddress = (long)TargetFn - ((long)offset + 5);
 
 		BYTE* bytes = (BYTE*)offset;
 
@@ -151,6 +152,7 @@ void Patch_CallRelativeAddress(const std::vector<void*>& offsets, void* TargetFn
 			*((void**)(bytes + 1)) = TargetFn;
 			// ret
 			bytes[5] = 0xc3;
+			FlushInstructionCache(GetCurrentProcess(), bytes, 6);
 
 			if (!RedirectedVirtualProtect(bytes, 6, oldProtectFlags, &oldProtectFlags))
 			{

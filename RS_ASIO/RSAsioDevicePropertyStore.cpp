@@ -39,6 +39,9 @@ HRESULT STDMETHODCALLTYPE RSAsioDevicePropertyStore::GetCount(DWORD *cProps)
 
 HRESULT STDMETHODCALLTYPE RSAsioDevicePropertyStore::GetAt(DWORD iProp, PROPERTYKEY *pkey)
 {
+	if (!pkey)
+		return E_POINTER;
+
 	switch(iProp)
 	{
 	case 0:
@@ -90,6 +93,9 @@ HRESULT STDMETHODCALLTYPE RSAsioDevicePropertyStore::GetValue(REFPROPERTYKEY key
 					reportedSampleRate = targetGameRate;
 
 				WAVEFORMATEXTENSIBLE* wfe = (WAVEFORMATEXTENSIBLE*)CoTaskMemAlloc(sizeof(WAVEFORMATEXTENSIBLE));
+				if (!wfe)
+					return E_OUTOFMEMORY;
+				memset(wfe, 0, sizeof(*wfe));
 				wfe->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
 				wfe->Format.nChannels = m_AsioDevice.GetNumWasapiChannels();
 				wfe->Format.wBitsPerSample = 32;
@@ -98,7 +104,7 @@ HRESULT STDMETHODCALLTYPE RSAsioDevicePropertyStore::GetValue(REFPROPERTYKEY key
 				wfe->Format.nAvgBytesPerSec = wfe->Format.nBlockAlign * wfe->Format.nSamplesPerSec;
 				wfe->Format.cbSize = 22;
 				wfe->SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
-				wfe->Samples.wSamplesPerBlock = 24;
+				wfe->Samples.wValidBitsPerSample = 24;
 				wfe->dwChannelMask = 0;
 
 				for (WORD i = 0; i < wfe->Format.nChannels; ++i)
@@ -113,30 +119,30 @@ HRESULT STDMETHODCALLTYPE RSAsioDevicePropertyStore::GetValue(REFPROPERTYKEY key
 		}
 		else if (key == PKEY_Device_FriendlyName)
 		{
-			if (SUCCEEDED(m_AsioDevice.GetId(&pv->pwszVal)))
-			{
-				pv->vt = VT_LPWSTR;
-			}
+			const HRESULT hr = m_AsioDevice.GetId(&pv->pwszVal);
+			if (FAILED(hr))
+				return hr;
+			pv->vt = VT_LPWSTR;
 		}
 		else if (key == PKEY_Device_DeviceIdHiddenKey1)
 		{
 			const wchar_t strDeviceId[] = L"{1}.FAKEDEVICE\\VID_12BA&PID_00FF&KS\\YOLO";
 
-			if (pv->pwszVal = (LPWSTR)CoTaskMemAlloc(sizeof(strDeviceId)))
-			{
-				memcpy(pv->pwszVal, strDeviceId, sizeof(strDeviceId));
-				pv->vt = VT_LPWSTR;
-			}
+			pv->pwszVal = (LPWSTR)CoTaskMemAlloc(sizeof(strDeviceId));
+			if (!pv->pwszVal)
+				return E_OUTOFMEMORY;
+			memcpy(pv->pwszVal, strDeviceId, sizeof(strDeviceId));
+			pv->vt = VT_LPWSTR;
 		}
 		else if (key == PKEY_Device_DeviceIdHiddenKey2)
 		{
 			const wchar_t strDeviceId[] = L"oem24.inf:0000000000000000:_Install_8.NTamd64:4.59.0.56775:FAKEDEVICE\\VID_12BA&PID_00FF&KS";
 
-			if (pv->pwszVal = (LPWSTR)CoTaskMemAlloc(sizeof(strDeviceId)))
-			{
-				memcpy(pv->pwszVal, strDeviceId, sizeof(strDeviceId));
-				pv->vt = VT_LPWSTR;
-			}
+			pv->pwszVal = (LPWSTR)CoTaskMemAlloc(sizeof(strDeviceId));
+			if (!pv->pwszVal)
+				return E_OUTOFMEMORY;
+			memcpy(pv->pwszVal, strDeviceId, sizeof(strDeviceId));
+			pv->vt = VT_LPWSTR;
 		}
 		else if (key == PKEY_AudioEndpoint_FormFactor)
 		{

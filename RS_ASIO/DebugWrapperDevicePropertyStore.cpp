@@ -12,7 +12,7 @@ DEFINE_PROPERTYKEY(PKEY_Device_DeviceIdHiddenKey1, 0xb3f8fa53, 0x0004, 0x438e, 0
 DEFINE_PROPERTYKEY(PKEY_Device_DeviceIdHiddenKey2, 0x83DA6326, 0x97A6, 0x4088, 0x94, 0x53, 0xA1, 0x92, 0x3F, 0x57, 0x3B, 0x29, 3);
 
 
-#define DEBUG_PRINT_HR(hr) if(FAILED(hr)) rslog::info_ts() << "  hr: " << HResultToStr(hr) << std::endl
+#define DEBUG_PRINT_HR(hr) if(FAILED(hr)) RS_DEBUG_LOG << "  hr: " << HResultToStr(hr) << std::endl
 
 DebugWrapperDevicePropertyStore::DebugWrapperDevicePropertyStore(IPropertyStore& realPropertyStore, const std::wstring& deviceId)
 	: m_RealPropertyStore(realPropertyStore)
@@ -28,7 +28,7 @@ DebugWrapperDevicePropertyStore::~DebugWrapperDevicePropertyStore()
 
 HRESULT STDMETHODCALLTYPE DebugWrapperDevicePropertyStore::GetCount(DWORD *cProps)
 {
-	rslog::info_ts() << m_DeviceId << " " << __FUNCTION__ << std::endl;
+	RS_DEBUG_LOG << m_DeviceId << " " << __FUNCTION__ << std::endl;
 
 	HRESULT hr = m_RealPropertyStore.GetCount(cProps);
 
@@ -36,7 +36,7 @@ HRESULT STDMETHODCALLTYPE DebugWrapperDevicePropertyStore::GetCount(DWORD *cProp
 	
 	if (SUCCEEDED(hr) && cProps)
 	{
-		rslog::info_ts() << "  *cProps: " << std::dec << *cProps << std::endl;
+		RS_DEBUG_LOG << "  *cProps: " << std::dec << *cProps << std::endl;
 	}
 
 	return hr;
@@ -45,7 +45,7 @@ HRESULT STDMETHODCALLTYPE DebugWrapperDevicePropertyStore::GetCount(DWORD *cProp
 HRESULT STDMETHODCALLTYPE DebugWrapperDevicePropertyStore::GetAt(DWORD iProp, PROPERTYKEY *pkey)
 {
 	// NOTE: this log entry gets too noisy on WASAPI devices...
-	//rslog::info_ts() << m_DeviceId << " " __FUNCTION__ " - iProp: " << std::dec << iProp << std::endl;
+	//RS_DEBUG_LOG << m_DeviceId << " " __FUNCTION__ " - iProp: " << std::dec << iProp << std::endl;
 
 	HRESULT hr = m_RealPropertyStore.GetAt(iProp, pkey);
 	DEBUG_PRINT_HR(hr);
@@ -55,7 +55,7 @@ HRESULT STDMETHODCALLTYPE DebugWrapperDevicePropertyStore::GetAt(DWORD iProp, PR
 
 HRESULT STDMETHODCALLTYPE DebugWrapperDevicePropertyStore::GetValue(REFPROPERTYKEY key, PROPVARIANT *pv)
 {
-	//rslog::info_ts() << m_DeviceId << " " __FUNCTION__ " - key: " << key << std::endl;
+	//RS_DEBUG_LOG << m_DeviceId << " " __FUNCTION__ " - key: " << key << std::endl;
 
 	HRESULT hr = m_RealPropertyStore.GetValue(key, pv);
 	DEBUG_PRINT_HR(hr);
@@ -64,22 +64,22 @@ HRESULT STDMETHODCALLTYPE DebugWrapperDevicePropertyStore::GetValue(REFPROPERTYK
 	{
 		if (pv->vt == VT_EMPTY)
 		{
-			rslog::info_ts() << "  unhandled key" << std::endl;
+			RS_DEBUG_LOG << "  unhandled key" << std::endl;
 		}
 		else if (key == PKEY_AudioEngine_DeviceFormat && pv->vt == VT_BLOB)
 		{	
-			rslog::info_ts() << *(WAVEFORMATEX*)pv->blob.pBlobData;
+			RS_DEBUG_LOG << *(WAVEFORMATEX*)pv->blob.pBlobData;
 		}
 		else if (key == PKEY_AudioEndpoint_FormFactor && pv->vt == VT_UI4)
 		{
-			rslog::info_ts() << "  form factor: " << std::dec << pv->uintVal << std::endl;
+			RS_DEBUG_LOG << "  form factor: " << std::dec << pv->uintVal << std::endl;
 		}
 		else if (key == PKEY_Device_FriendlyName)
 		{
 			if (pv->vt == VT_LPWSTR)
-				rslog::info_ts() << "  friendly name: " << std::dec << pv->pwszVal << std::endl;
+				RS_DEBUG_LOG << "  friendly name: " << std::dec << pv->pwszVal << std::endl;
 			else if (pv->vt == VT_LPSTR)
-				rslog::info_ts() << "  friendly name: " << std::dec << pv->pszVal << std::endl;
+				RS_DEBUG_LOG << "  friendly name: " << std::dec << pv->pszVal << std::endl;
 		}
 	}
 	*/
@@ -89,7 +89,7 @@ HRESULT STDMETHODCALLTYPE DebugWrapperDevicePropertyStore::GetValue(REFPROPERTYK
 
 HRESULT STDMETHODCALLTYPE DebugWrapperDevicePropertyStore::SetValue(REFPROPERTYKEY key, REFPROPVARIANT propvar)
 {
-	rslog::info_ts() << m_DeviceId << " " << __FUNCTION__ << " - key: " << key << std::endl;
+	RS_DEBUG_LOG << m_DeviceId << " " << __FUNCTION__ << " - key: " << key << std::endl;
 
 	HRESULT hr = m_RealPropertyStore.SetValue(key, propvar);
 	DEBUG_PRINT_HR(hr);
@@ -99,7 +99,7 @@ HRESULT STDMETHODCALLTYPE DebugWrapperDevicePropertyStore::SetValue(REFPROPERTYK
 
 HRESULT STDMETHODCALLTYPE DebugWrapperDevicePropertyStore::Commit()
 {
-	rslog::info_ts() << m_DeviceId << " " << __FUNCTION__ << std::endl;
+	RS_DEBUG_LOG << m_DeviceId << " " << __FUNCTION__ << std::endl;
 
 	HRESULT hr = m_RealPropertyStore.Commit();
 	DEBUG_PRINT_HR(hr);

@@ -4,8 +4,6 @@
 
 #include "AsioSharedHost.h"
 
-#define TEST_OUTPUT_NOISE 0
-#define TEST_INPUT_NOISE 0
 
 typedef HRESULT(STDAPICALLTYPE * fnPtrDllGetClassObject)(REFCLSID rClsID, REFIID riid, void **pv);
 
@@ -395,14 +393,14 @@ ASIOError AsioSharedHost::Setup(const WAVEFORMATEX& format, const DWORD bufferDu
 
 void AsioSharedHost::Reset()
 {
+	std::lock_guard<std::mutex> lifecycleGuard(m_StartStopMutex);
 	if (!m_IsSetup)
 		return;
 
-	if (m_Driver->stop() != ASE_OK)
-	{
-		DisplayCurrentError();
-	}
 	std::lock_guard<std::mutex> guard(m_AsioMutex);
+	if (m_StartCount.exchange(0, std::memory_order_acq_rel) > 0 && m_Driver->stop() != ASE_OK)
+		DisplayCurrentError();
+
 	if (m_Driver->disposeBuffers() != ASE_OK)
 	{
 		DisplayCurrentError();
@@ -427,26 +425,28 @@ void AsioSharedHost::Reset()
 
 ASIOError AsioSharedHost::Start()
 {
+	std::lock_guard<std::mutex> lifecycleGuard(m_StartStopMutex);
 	rslog::info_ts() << __FUNCTION__ << " - enter startCount: " << m_StartCount << std::endl;
 
 	if (!IsValid() || !m_IsSetup)
 		return ASE_NotPresent;
 
-	if (m_StartCount == 0)
+	if (m_StartCount.load(std::memory_order_relaxed) == 0)
 	{
-		m_dbgNumBufferSwitches = 0;
-		
+		// Publish the started state before the driver can issue its first callback.
+		// Roll it back if the driver refuses to start.
+		++m_StartCount;
 		rslog::info_ts() << "  Starting ASIO stream..." << std::endl;
 		if (m_Driver->start() != ASE_OK)
 		{
+			--m_StartCount;
 			rslog::error_ts() << "  Failed to start ASIO stream" << std::endl;
 			DisplayCurrentError();
-
 			return ASE_HWMalfunction;
 		}
 	}
-
-	++m_StartCount;
+	else
+		++m_StartCount;
 
 	rslog::info_ts() << __FUNCTION__ << " - leave startCount: " << m_StartCount << std::endl;
 
@@ -455,13 +455,8 @@ ASIOError AsioSharedHost::Start()
 
 void AsioSharedHost::Stop()
 {
-	if (!m_AsioMutex.try_lock())
-	{
-		rslog::info_ts() << m_DriverName << " " << __FUNCTION__  << " - failed to get lock first time. This might be harmless, but if we freeze here this is likely related" << std::endl;
-		m_AsioMutex.lock();
-	}
-
-	std::lock_guard<std::mutex> guard(m_AsioMutex, std::adopt_lock);
+	std::lock_guard<std::mutex> lifecycleGuard(m_StartStopMutex);
+	std::lock_guard<std::mutex> guard(m_AsioMutex);
 
 	rslog::info_ts() << __FUNCTION__ << " - enter startCount: " << m_StartCount << std::endl;
 
@@ -483,6 +478,10 @@ void AsioSharedHost::Stop()
 	--m_StartCount;
 
 	rslog::info_ts() << __FUNCTION__ << " - leave startCount: " << m_StartCount << std::endl;
+	const uint64_t dropped = m_DroppedBufferSwitches.exchange(0, std::memory_order_relaxed);
+	if (dropped > 0)
+		rslog::info_ts() << m_DriverName << " skipped " << dropped
+			<< " ASIO callbacks while the host was stopping or updating" << std::endl;
 }
 
 bool AsioSharedHost::GetPreferredBufferSize(DWORD& outBufferSizeFrames) const
@@ -528,39 +527,39 @@ bool AsioSharedHost::ClampBufferSizeToLimits(DWORD& inOutBufferSizeFrames) const
 		return false;
 	}
 
-	if (minAsioBufferFrames < 0 || maxAsioBufferFrames < 0)
+	if (minAsioBufferFrames < 0 || maxAsioBufferFrames < 0 || minAsioBufferFrames > maxAsioBufferFrames)
 	{
 		return false;
 	}
 
-	if (inOutBufferSizeFrames < (DWORD)minAsioBufferFrames)
-		inOutBufferSizeFrames = (DWORD)minAsioBufferFrames;
-	else if (inOutBufferSizeFrames > (DWORD)maxAsioBufferFrames)
-		inOutBufferSizeFrames = (DWORD)minAsioBufferFrames;
+	const uint64_t minimum = (uint64_t)minAsioBufferFrames;
+	const uint64_t maximum = (uint64_t)maxAsioBufferFrames;
+	uint64_t requested = (std::max)(minimum, (std::min)(maximum, (uint64_t)inOutBufferSizeFrames));
 
 	if (asioBufferGranularity > 1)
 	{
-		const DWORD mod = inOutBufferSizeFrames % asioBufferGranularity;
-		if (mod != 0)
-		{
-			inOutBufferSizeFrames += asioBufferGranularity - mod;
-		}
+		const uint64_t step = (uint64_t)asioBufferGranularity;
+		const uint64_t offset = requested - minimum;
+		const uint64_t roundedOffset = ((offset + step - 1) / step) * step;
+		const uint64_t maxOffset = maximum - minimum;
+		requested = minimum + (std::min)(roundedOffset, (maxOffset / step) * step);
 	}
 	else if (asioBufferGranularity == -1)
 	{
-		DWORD pow2size = 1;
-		while (pow2size < inOutBufferSizeFrames && pow2size < (DWORD)maxAsioBufferFrames)
-		{
-			pow2size *= 2;
-		}
-
-		inOutBufferSizeFrames = pow2size;
-
-		if (inOutBufferSizeFrames > (DWORD)maxAsioBufferFrames)
-			inOutBufferSizeFrames = maxAsioBufferFrames;
+		uint64_t powerOfTwo = 1;
+		while (powerOfTwo < requested && powerOfTwo <= maximum / 2)
+			powerOfTwo <<= 1;
+		if (powerOfTwo > maximum)
+			powerOfTwo >>= 1;
+		while (powerOfTwo < minimum && powerOfTwo <= maximum / 2)
+			powerOfTwo <<= 1;
+		if (powerOfTwo < minimum || powerOfTwo > maximum)
+			return false;
+		requested = powerOfTwo;
 	}
 
-	return true;
+	inOutBufferSizeFrames = (DWORD)requested;
+	return requested >= minimum && requested <= maximum;
 }
 
 void AsioSharedHost::AddBufferSwitchListener(IAsioBufferSwitchListener* listener)
@@ -817,11 +816,6 @@ const ASIOChannelInfo* AsioSharedHost::GetInputChannelInfo(unsigned channel) con
 	return &m_AsioInChannelInfo[channel];
 }
 
-void AsioSharedHost::ResetDebugLogAsioBufferSwitches()
-{
-	m_dbgNumBufferSwitches = 0;
-}
-
 void AsioSharedHost::DisplayCurrentError() const
 {
 	if (!m_Driver)
@@ -837,7 +831,7 @@ void __cdecl AsioSharedHost::AsioCalback_bufferSwitch(long doubleBufferIndex, AS
 {
 	if (!m_AsioMutex.try_lock())
 	{
-		rslog::info_ts() << m_DriverName << " " << __FUNCTION__ << " - aborting buffer switch handling as mutex is already locked." << std::endl;
+		m_DroppedBufferSwitches.fetch_add(1, std::memory_order_relaxed);
 		return;
 	}
 
@@ -845,18 +839,6 @@ void __cdecl AsioSharedHost::AsioCalback_bufferSwitch(long doubleBufferIndex, AS
 
 	if (m_StartCount == 0)
 		return;
-
-	// disable this later when driver is more mature, for now this logging is important
-	if (m_dbgNumBufferSwitches < 2)
-	{
-		++m_dbgNumBufferSwitches;
-		rslog::info_ts() << m_DriverName << " - " << __FUNCTION__ << " - buffer switch " << m_dbgNumBufferSwitches << std::endl;
-	}
-	else if (m_dbgNumBufferSwitches == 2)
-	{
-		++m_dbgNumBufferSwitches;
-		rslog::info_ts() << m_DriverName << " - " << __FUNCTION__ << " - buffer switch " << m_dbgNumBufferSwitches << " (not logging upcoming switches)" << std::endl;
-	}
 
 	// zero output
 	const size_t numOuts = m_AsioOutChannelInfo.size();
@@ -870,43 +852,10 @@ void __cdecl AsioSharedHost::AsioCalback_bufferSwitch(long doubleBufferIndex, AS
 		}
 	}
 
-#if TEST_INPUT_NOISE
-	const size_t numIns = m_AsioInChannelInfo.size();
-	for (size_t i = 0; i < numIns; ++i)
-	{
-		ASIOBufferInfo* asioBuffer = GetInputBuffer(i);
-		if (asioBuffer)
-		{
-			const UINT32 numBufferBytes = m_NumBufferFrames * GetAsioSampleTypeNumBytes(m_AsioInChannelInfo[i].type);
-			BYTE* pBuffer = (BYTE*)asioBuffer->buffers[doubleBufferIndex];
-			for (unsigned b = 0; b < numBufferBytes; ++b)
-			{
-				pBuffer[b] = rand() % 255;
-			}
-		}
-	}
-#endif
-
 	for (IAsioBufferSwitchListener* listener : m_AsioBufferListeners)
 	{
 		listener->OnAsioBufferSwitch((unsigned)doubleBufferIndex);
 	}
-
-#if TEST_OUTPUT_NOISE
-	for (size_t i = 0; i < numOuts; ++i)
-	{
-		ASIOBufferInfo* asioBuffer = GetOutputBuffer(i);
-		if (asioBuffer)
-		{
-			const UINT32 numBufferBytes = m_NumBufferFrames * GetAsioSampleTypeNumBytes(m_AsioOutChannelInfo[i].type);
-			BYTE* pBuffer = (BYTE*)asioBuffer->buffers[doubleBufferIndex];
-			for (unsigned b = 0; b < numBufferBytes; ++b)
-			{
-				pBuffer[b] = rand() % 255;
-			}
-		}
-	}
-#endif
 
 	if (m_PostOutputReady)
 		m_Driver->outputReady();

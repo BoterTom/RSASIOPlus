@@ -1,0 +1,11 @@
+[Stream.Output]
+Enable=0
+Type=WindowsAudio
+Device=default
+BufferMilliseconds=0
+PeriodMilliseconds=0
+VolumePercent=100
+AdaptiveLatency=1
+RawMode=0
+Statistics=1
+AutoReconnect=1

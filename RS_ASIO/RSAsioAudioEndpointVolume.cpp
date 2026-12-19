@@ -6,11 +6,12 @@
 RSAsioAudioEndpointVolume::RSAsioAudioEndpointVolume(RSAsioDevice& asioDevice)
 	: m_AsioDevice(asioDevice)
 {
-
+	m_AsioDevice.AddRef();
 }
 
 RSAsioAudioEndpointVolume::~RSAsioAudioEndpointVolume()
 {
+	m_AsioDevice.Release();
 }
 
 // When [Asio.*] EnableSoftwareEndpointVolumeControl=0 the setters refuse, so the

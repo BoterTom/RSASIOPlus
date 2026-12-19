@@ -1,133 +1,41 @@
 #include "stdafx.h"
 #include <limits>
+#include <cmath>
 
 #include "AudioProcessing.h"
 
 using TFuncConvert = void(const BYTE* inData, const WORD inStride, BYTE* outData, const WORD outStride, const DWORD numSamples);
 using TFuncConvertMatrix = std::array<std::array<TFuncConvert*, ASIOSTLastEntry>, ASIOSTLastEntry>;
 
-static TFuncConvertMatrix s_FuncConvertMatrix{};
-
 static const TFuncConvertMatrix& GetFuncConvertMatrix();
 
 template<unsigned inSize, typename TIntRet>
 static TIntRet ReadAudioSampleInt(const BYTE* inData)
 {
-	if (inSize < sizeof(TIntRet))
-	{
-		TIntRet val = 0;
-		BYTE* outData = (BYTE*)&val;
-
-		unsigned i = 0;
-		for (; i < inSize; ++i)
-		{
-			outData[i] = inData[i];
-		}
-		for (; i < sizeof(TIntRet); ++i)
-		{
-			val <<= 8;
-		}
-
-		return val;
-	}
-	else if (inSize > sizeof(TIntRet))
-	{
-		const int excessSize = inSize - sizeof(TIntRet);
-		inData += excessSize;
-		return *(TIntRet*)inData;
-	}
-	else
-	{
-		return *(TIntRet*)inData;
-	}
+	static_assert(inSize <= sizeof(TIntRet));
+	TIntRet value = 0;
+	memcpy(reinterpret_cast<BYTE*>(&value) + sizeof(value) - inSize, inData, inSize);
+	return value;
 }
 
-template<unsigned outSize, typename TInt>
-static void WriteAudioSampleInt(TInt sample, BYTE* outData)
+template<unsigned size, typename TInt>
+static void WriteAudioSampleInt(TInt value, BYTE* data)
 {
-	const BYTE* sampleBytes = (BYTE*)&sample;
-
-	if (outSize < sizeof(TInt))
-	{
-		const int excessSize = sizeof(TInt) - outSize;
-		sampleBytes += excessSize;
-
-		for (unsigned i = 0; i < outSize; ++i)
-		{
-			outData[i] = sampleBytes[i];
-		}
-	}
-	else if (outSize > sizeof(TInt))
-	{
-		const int excessSize = outSize - sizeof(TInt);
-		outData += excessSize;
-
-		for (unsigned i = 0; i < sizeof(TInt); ++i)
-		{
-			outData[i] = sampleBytes[i];
-		}
-	}
-	else
-	{
-		*reinterpret_cast<TInt*>(outData) = sample;
-	}
+	constexpr unsigned bytes = size < sizeof(value) ? size : sizeof(value);
+	if constexpr (size > bytes) memset(data, 0, size - bytes);
+	memcpy(data + size - bytes, reinterpret_cast<const BYTE*>(&value) + sizeof(value) - bytes, bytes);
 }
 
 static bool AudioBlit(const BYTE* inData, const WORD inStride, BYTE* outData, const WORD outStride, const unsigned bytesPerSample, const DWORD numSamples)
 {
-	if (bytesPerSample == 1)
+	if (inStride == bytesPerSample && outStride == bytesPerSample)
 	{
-		for (DWORD i = 0; i < numSamples; ++i)
-		{
-			*outData = *inData;
-			inData += inStride;
-			outData += outStride;
-		}
+		memmove(outData, inData, (size_t)numSamples * bytesPerSample);
 		return true;
 	}
-	else if (bytesPerSample == 2)
-	{
-		for (DWORD i = 0; i < numSamples; ++i)
-		{
-			*reinterpret_cast<int16_t*>(outData) = *reinterpret_cast<const int16_t*>(inData);
-			inData += inStride;
-			outData += outStride;
-		}
-		return true;
-	}
-	else if (bytesPerSample == 3)
-	{
-		for (DWORD i = 0; i < numSamples; ++i)
-		{
-			*reinterpret_cast<int16_t*>(outData) = *reinterpret_cast<const int16_t*>(inData);
-			outData[2] = inData[2];
-			inData += inStride;
-			outData += outStride;
-		}
-		return true;
-	}
-	else if (bytesPerSample == 4)
-	{
-		for (DWORD i = 0; i < numSamples; ++i)
-		{
-			*reinterpret_cast<int32_t*>(outData) = *reinterpret_cast<const int32_t*>(inData);
-			inData += inStride;
-			outData += outStride;
-		}
-		return true;
-	}
-	else if (bytesPerSample == 8)
-	{
-		for (DWORD i = 0; i < numSamples; ++i)
-		{
-			*reinterpret_cast<int64_t*>(outData) = *reinterpret_cast<const int64_t*>(inData);
-			inData += inStride;
-			outData += outStride;
-		}
-		return true;
-	}
-
-	return false;
+	for (DWORD i = 0; i < numSamples; ++i, inData += inStride, outData += outStride)
+		memcpy(outData, inData, bytesPerSample);
+	return true;
 }
 
 template<unsigned inSampleSize, unsigned outSampleSize>
@@ -149,14 +57,16 @@ static void AudioCopyConvert(const BYTE* inData, const WORD inStride, BYTE* outD
 template<typename TFloatType, unsigned outSampleSize>
 static void AudioCopyConvertF2I(const BYTE* inData, const WORD inStride, BYTE* outData, const WORD outStride, const DWORD numSamples)
 {
-	const auto Max32 = (std::numeric_limits<std::int32_t>::max)() - 1;
-	const double Max32_d = (double)Max32;
+	constexpr double scale = double(1u << (8 * outSampleSize - 1));
 
 	for (DWORD i = 0; i < numSamples; ++i)
 	{
-		const double sample_f = *(const TFloatType*)inData * Max32_d;
-		const std::int32_t sample_i = (std::int32_t)sample_f;
-		WriteAudioSampleInt<outSampleSize>(sample_i, outData);
+		double sample = (double)*(const TFloatType*)inData;
+		if (!std::isfinite(sample))
+			sample = 0.0;
+		const double rounded = std::round(sample * scale);
+		const int32_t pcm = (int32_t)(std::max)(-scale, (std::min)(scale - 1, rounded));
+		memcpy(outData, &pcm, outSampleSize);
 		inData += inStride;
 		outData += outStride;
 	}
@@ -169,13 +79,12 @@ static void AudioCopyConvertI2F(const BYTE* inData, const WORD inStride, BYTE* o
 		std::int16_t,
 		std::int32_t>::type;
 
-	const auto SampleTypeMax = (std::numeric_limits<TSampleType>::max)();
-	const auto SampleTypeMax_d = 1.0 / (double)SampleTypeMax;
+	const double scale = 1.0 / -(double)(std::numeric_limits<TSampleType>::min)();
 
 	for (DWORD i = 0; i < numSamples; ++i)
 	{
 		const auto sample_i = ReadAudioSampleInt<inSampleSize, TSampleType>(inData);
-		const double sample_f = (double)sample_i * SampleTypeMax_d;
+		const double sample_f = (double)sample_i * scale;
 		*(TFloatType*)outData = (TFloatType)sample_f;
 		inData += inStride;
 		outData += outStride;
@@ -199,82 +108,41 @@ bool AudioProcessing::CopyConvertFormat(const BYTE* inData, ASIOSampleType inSam
 	const WORD inSampleSize = GetAsioSampleTypeNumBytes(inSampleType);
 	const WORD outSampleSize = GetAsioSampleTypeNumBytes(outSampleType);
 
-	if (!inSampleType || !outSampleType)
+	if (!inData || !outData || (unsigned)inSampleType >= ASIOSTLastEntry ||
+		(unsigned)outSampleType >= ASIOSTLastEntry || inSampleSize == 0 || outSampleSize == 0 ||
+		inStride < inSampleSize || outStride < outSampleSize)
 		return false;
 
-	// simple copy case; no conversion needed here
 	if (inSampleType == outSampleType)
-	{
-		AudioBlit(inData, inStride, outData, outStride, inSampleSize, numFrames);
-		return true;
-	}
-	else
-	{
-		// get convert function to use
-		const auto& convFuncMatrix = GetFuncConvertMatrix();
-		auto convFunc = convFuncMatrix[inSampleType][outSampleType];
-		if (convFunc)
-		{
-			// call conversion function
-			convFunc(inData, inStride, outData, outStride, numFrames);
-		}
+		return AudioBlit(inData, inStride, outData, outStride, inSampleSize, numFrames);
+	const auto convert = GetFuncConvertMatrix()[inSampleType][outSampleType];
+	if (!convert) return false;
+	convert(inData, inStride, outData, outStride, numFrames);
+	return true;
+}
 
-		return true;
+template<unsigned bytes>
+static bool ApplyPcmGain(BYTE* data, DWORD count, double gain)
+{
+	constexpr double limit = double(1u << (8 * bytes - 1));
+	for (; count; --count, data += bytes)
+	{
+		const int32_t value = ReadAudioSampleInt<bytes, int32_t>(data) >> (32 - 8 * bytes);
+		const double scaled = std::round(value * gain);
+		const int32_t result = (int32_t)(std::max)(-limit, (std::min)(limit - 1, scaled));
+		memcpy(data, &result, bytes);
 	}
+	return true;
 }
 
 bool AudioProcessing::DoSoftwareVolumeDsp(BYTE* data, ASIOSampleType inSampleType, DWORD numSamples, float fVolumeScalar)
 {
-	if (inSampleType == ASIOSTInt16LSB)
-	{
-		const int scalarPercentPoints = (int)(fVolumeScalar * 100.f);
-		for (DWORD i = 0; i < numSamples; ++i, data += 2)
-		{
-			std::int64_t sample = *(std::int16_t*)data;
-			sample = (sample * scalarPercentPoints) / 100;
-			if (sample > 32767)
-				sample = 32767;
-			else if (sample < -32768)
-				sample = -32768;
-			*(std::int16_t*)data = (std::int16_t)sample;
-		}
-		return true;
-	}
-	else if (inSampleType == ASIOSTInt24LSB)
-	{
-		const int scalarPercentPoints = (int)(fVolumeScalar * 100.f);
-		for (DWORD i = 0; i < numSamples; ++i, data += 3)
-		{
-			std::int64_t sample = data[0] | (data[1] << 8) | (data[2] << 16);
-			if (sample & 0x800000)
-				sample |= ~std::int64_t(0xffffff);
-			sample = (sample * scalarPercentPoints) / 100;
-			if (sample > 8388607)
-				sample = 8388607;
-			else if (sample < -8388608)
-				sample = -8388608;
-			data[0] = (std::uint8_t)(sample & 0xff);
-			data[1] = (std::uint8_t)((sample >> 8) & 0xff);
-			data[2] = (std::uint8_t)((sample >> 16) & 0xff);
-		}
-		return true;
-	}
-	else if (inSampleType == ASIOSTInt32LSB)
-	{
-		const int scalarPercentPoints = (int)(fVolumeScalar * 100.f);
-		for (DWORD i = 0; i < numSamples; ++i, data += 4)
-		{
-			std::int64_t sample = *(std::int32_t*)data;
-			sample = (sample * scalarPercentPoints) / 100;
-			if (sample > 2147483647LL)
-				sample = 2147483647LL;
-			else if (sample < -2147483648LL)
-				sample = -2147483648LL;
-			*(std::int32_t*)data = (std::int32_t)sample;
-		}
-		return true;
-	}
-	else if (inSampleType == ASIOSTFloat32LSB)
+	if (!data || !std::isfinite(fVolumeScalar)) return false;
+	if (fVolumeScalar == 1.0f) return true;
+	if (inSampleType == ASIOSTInt16LSB) return ApplyPcmGain<2>(data, numSamples, fVolumeScalar);
+	if (inSampleType == ASIOSTInt24LSB) return ApplyPcmGain<3>(data, numSamples, fVolumeScalar);
+	if (inSampleType == ASIOSTInt32LSB) return ApplyPcmGain<4>(data, numSamples, fVolumeScalar);
+	if (inSampleType == ASIOSTFloat32LSB)
 	{
 		for (DWORD i = 0; i < numSamples; ++i, data += 4)
 		{
@@ -296,41 +164,34 @@ bool AudioProcessing::DoSoftwareVolumeDsp(BYTE* data, ASIOSampleType inSampleTyp
 
 static const TFuncConvertMatrix& GetFuncConvertMatrix()
 {
-	static bool initialized = false;
-	if (!initialized)
+	static const TFuncConvertMatrix matrix = []()
 	{
-		initialized = true;
+		TFuncConvertMatrix m{};
+		m[ASIOSTInt16LSB][ASIOSTInt24LSB] = &AudioCopyConvert<2, 3>;
+		m[ASIOSTInt16LSB][ASIOSTInt32LSB] = &AudioCopyConvert<2, 4>;
+		m[ASIOSTInt16LSB][ASIOSTFloat32LSB] = &AudioCopyConvertI2F<2, float>;
+		m[ASIOSTInt16LSB][ASIOSTFloat64LSB] = &AudioCopyConvertI2F<2, double>;
 
-		s_FuncConvertMatrix[ASIOSTInt16LSB][ASIOSTInt16LSB] = &AudioCopyConvert<2, 2>;
-		s_FuncConvertMatrix[ASIOSTInt16LSB][ASIOSTInt24LSB] = &AudioCopyConvert<2, 3>;
-		s_FuncConvertMatrix[ASIOSTInt16LSB][ASIOSTInt32LSB] = &AudioCopyConvert<2, 4>;
-		s_FuncConvertMatrix[ASIOSTInt16LSB][ASIOSTFloat32LSB] = &AudioCopyConvertI2F<2, float>;
-		s_FuncConvertMatrix[ASIOSTInt16LSB][ASIOSTFloat64LSB] = &AudioCopyConvertI2F<2, double>;
+		m[ASIOSTInt24LSB][ASIOSTInt16LSB] = &AudioCopyConvert<3, 2>;
+		m[ASIOSTInt24LSB][ASIOSTInt32LSB] = &AudioCopyConvert<3, 4>;
+		m[ASIOSTInt24LSB][ASIOSTFloat32LSB] = &AudioCopyConvertI2F<3, float>;
+		m[ASIOSTInt24LSB][ASIOSTFloat64LSB] = &AudioCopyConvertI2F<3, double>;
 
-		s_FuncConvertMatrix[ASIOSTInt24LSB][ASIOSTInt16LSB] = &AudioCopyConvert<3, 2>;
-		s_FuncConvertMatrix[ASIOSTInt24LSB][ASIOSTInt24LSB] = &AudioCopyConvert<3, 3>;
-		s_FuncConvertMatrix[ASIOSTInt24LSB][ASIOSTInt32LSB] = &AudioCopyConvert<3, 4>;
-		s_FuncConvertMatrix[ASIOSTInt24LSB][ASIOSTFloat32LSB] = &AudioCopyConvertI2F<3, float>;
-		s_FuncConvertMatrix[ASIOSTInt24LSB][ASIOSTFloat64LSB] = &AudioCopyConvertI2F<3, double>;
+		m[ASIOSTInt32LSB][ASIOSTInt16LSB] = &AudioCopyConvert<4, 2>;
+		m[ASIOSTInt32LSB][ASIOSTInt24LSB] = &AudioCopyConvert<4, 3>;
+		m[ASIOSTInt32LSB][ASIOSTFloat32LSB] = &AudioCopyConvertI2F<4, float>;
+		m[ASIOSTInt32LSB][ASIOSTFloat64LSB] = &AudioCopyConvertI2F<4, double>;
 
-		s_FuncConvertMatrix[ASIOSTInt32LSB][ASIOSTInt16LSB] = &AudioCopyConvert<4, 2>;
-		s_FuncConvertMatrix[ASIOSTInt32LSB][ASIOSTInt24LSB] = &AudioCopyConvert<4, 3>;
-		s_FuncConvertMatrix[ASIOSTInt32LSB][ASIOSTInt32LSB] = &AudioCopyConvert<4, 4>;
-		s_FuncConvertMatrix[ASIOSTInt32LSB][ASIOSTFloat32LSB] = &AudioCopyConvertI2F<4, float>;
-		s_FuncConvertMatrix[ASIOSTInt32LSB][ASIOSTFloat64LSB] = &AudioCopyConvertI2F<4, double>;
+		m[ASIOSTFloat32LSB][ASIOSTInt16LSB] = &AudioCopyConvertF2I<float, 2>;
+		m[ASIOSTFloat32LSB][ASIOSTInt24LSB] = &AudioCopyConvertF2I<float, 3>;
+		m[ASIOSTFloat32LSB][ASIOSTInt32LSB] = &AudioCopyConvertF2I<float, 4>;
+		m[ASIOSTFloat32LSB][ASIOSTFloat64LSB] = &AudioCopyConvertF2F<float, double>;
 
-		s_FuncConvertMatrix[ASIOSTFloat32LSB][ASIOSTInt16LSB] = &AudioCopyConvertF2I<float, 2>;
-		s_FuncConvertMatrix[ASIOSTFloat32LSB][ASIOSTInt24LSB] = &AudioCopyConvertF2I<float, 3>;
-		s_FuncConvertMatrix[ASIOSTFloat32LSB][ASIOSTInt32LSB] = &AudioCopyConvertF2I<float, 4>;
-		s_FuncConvertMatrix[ASIOSTFloat32LSB][ASIOSTFloat32LSB] = &AudioCopyConvertF2F<float, float>;
-		s_FuncConvertMatrix[ASIOSTFloat32LSB][ASIOSTFloat64LSB] = &AudioCopyConvertF2F<float, double>;
-
-		s_FuncConvertMatrix[ASIOSTFloat64LSB][ASIOSTInt16LSB] = &AudioCopyConvertF2I<double, 2>;
-		s_FuncConvertMatrix[ASIOSTFloat64LSB][ASIOSTInt24LSB] = &AudioCopyConvertF2I<double, 3>;
-		s_FuncConvertMatrix[ASIOSTFloat64LSB][ASIOSTInt32LSB] = &AudioCopyConvertF2I<double, 4>;
-		s_FuncConvertMatrix[ASIOSTFloat64LSB][ASIOSTFloat32LSB] = &AudioCopyConvertF2F<double, float>;
-		s_FuncConvertMatrix[ASIOSTFloat64LSB][ASIOSTFloat64LSB] = &AudioCopyConvertF2F<double, double>;
-	}
-
-	return s_FuncConvertMatrix;
+		m[ASIOSTFloat64LSB][ASIOSTInt16LSB] = &AudioCopyConvertF2I<double, 2>;
+		m[ASIOSTFloat64LSB][ASIOSTInt24LSB] = &AudioCopyConvertF2I<double, 3>;
+		m[ASIOSTFloat64LSB][ASIOSTInt32LSB] = &AudioCopyConvertF2I<double, 4>;
+		m[ASIOSTFloat64LSB][ASIOSTFloat32LSB] = &AudioCopyConvertF2F<double, float>;
+		return m;
+	}();
+	return matrix;
 }

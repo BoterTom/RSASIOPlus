@@ -1,291 +1,157 @@
-# RS ASIO
+![RSASIO+ for Rocksmith 2014 Remastered. ASIO monitoring and Windows streaming.](docs/rsasio-plus.svg)
 
-This project aims to add ASIO support to `Rocksmith 2014 Edition - Remastered` in order to avoid issues with some WASAPI drivers.
-It patches game code at runtime to allow intervening in the process of WASAPI device enumeration so that we can inject our own fake WASAPI devices which internally use ASIO audio API.
+<p align="center">
+  <a href="https://github.com/BoterTom/RSASIOPlus/releases/download/v1.02/RSASIO-Plus-1.02-x86.zip"><strong>Download v1.02 for Windows (x86)</strong></a>
+  &nbsp; &middot; &nbsp; <a href="#quick-start">Quick start</a>
+  &nbsp; &middot; &nbsp; <a href="#comparison-with-rs-asio">Compare editions</a>
+  &nbsp; &middot; &nbsp; <a href="#measurements">Measurements</a>
+  &nbsp; &middot; &nbsp; <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-## Other Languages
-[简体中文](README_CN.md) (Out of date)
+# RSASIO+
 
-## How to use
+**Hear your guitar through your ASIO interface while OBS records the same game mix.** RSASIO+ adds a second route for the stereo output of **Rocksmith 2014 Edition - Remastered**. Send it to USB headphones, a Windows playback device or a virtual audio cable. Your ASIO output stays active.
 
-- Copy the contents (`avrt.dll`, `RS_ASIO.dll`, `RS_ASIO.ini`) of [latest release](https://github.com/mdias/rs_asio/releases/latest) (zip archive release-xxx.zip) to the game folder.
-  - Only the Steam version of Rocksmith is currently supported. You can find local folder of a game by right clicking on a Rocksmith in your Steam library, and selecting menu "Manage" -> "Browse local files"
-- Modify the RS_ASIO.ini file to configure which ASIO driver to use, and which channels etc...
-- Look into [basic configuration guide](#basic-configuration-guide)
-- Make sure Rocksmith.ini is set to run with `ExclusiveMode=1` and `Win32UltraLowLatencyMode=1`. If in doubt, use default settings.
-- Make sure your game is set to use the RTC input instead of the microphone one. ([See this](https://github.com/mdias/rs_asio/issues/275#issuecomment-1120386256))
-- Make sure your interface clock is set to 48kHz. RS ASIO will try to request 48kHz mode, but your drivers may or may not allow this, so it might help setting it manually.
-- Make sure you're NOT using the NoCableLauncher or similar otherwise your instruments may not be detected properly.
-- Extra: An RS_ASIO-log.txt file is generated inside the game directory which may help discover your ASIO driver name and diagnose issues.
-    - IMPORTANT: Only 32-bit ASIO drivers will be detected!
-- Look into [list of knows issues](#known-issues) if you experience any problems
+This is an independent fork of [Micael Dias's RS ASIO](https://github.com/mdias/rs_asio). It keeps the original driver and channel settings. The extra Windows output is optional and starts disabled.
 
-### How to remove/uninstall
+| You want to... | Listen through | Set in `[Stream.Output]` |
+| --- | --- | --- |
+| Play through your interface | Interface headphones or speakers | `Enable=0` |
+| Listen on separate USB headphones | Windows playback device | `Enable=1` and `Device=default` if those headphones are the default |
+| Record with OBS or share in Discord | Interface headphones | `Enable=1` and `Device=` set to the playback side of a virtual cable |
 
-- Remove the custom DLL files from the game folder.
+## Quick start
 
-### Streaming while using RS ASIO
+**Already using RS ASIO?** Close the game, back up your current files and replace both DLLs from the [release ZIP](https://github.com/BoterTom/RSASIOPlus/releases/tag/v1.02). Keep your working driver and channel settings. Copy the [stream section](RS_ASIO/RS_ASIO_STREAM_OUTPUT.ini.example) into your INI once, then jump to [Choose your output](#3-choose-your-output).
 
-Check out [this guide](docs/streaming/README.md).
+### 1. Install the three files
 
-### Using RS ASIO on linux
+1. Use the Steam edition of Rocksmith 2014 Remastered on Windows. Install the **32-bit ASIO driver** for your interface, even on 64-bit Windows. Start at 48 kHz if your interface supports it.
+2. In Steam, right-click the game and choose **Manage > Browse local files**. Close the game and back up any existing files with the names listed below.
+3. Download **[RSASIO-Plus-1.02-x86.zip](https://github.com/BoterTom/RSASIOPlus/releases/download/v1.02/RSASIO-Plus-1.02-x86.zip)** from the release assets. Extract the three files directly beside `Rocksmith2014.exe`.
 
-If you're using Ubuntu 12.04 LTS check [this page](docs/linux/ubuntu_1204_lts.md).
+| File | Purpose |
+| --- | --- |
+| `avrt.dll` | Loads RS ASIO when the game starts |
+| `RS_ASIO.dll` | Handles ASIO routing and the optional Windows output |
+| `RS_ASIO.ini` | Stores driver names, channels, buffering and logging settings |
 
-Some people have had success using RS ASIO with [wineasio](https://www.wineasio.org/) on linux. You can check out [this issue](https://github.com/mdias/rs_asio/issues/99) for more information.
+### 2. Connect your instrument
 
-## Audio Interfaces reported to work well
+Open **Rocksmith.ini** and check these entries under the existing `[Audio]` section.
+
+```ini
+[Audio]
+ExclusiveMode=1
+Win32UltraLowLatencyMode=1
+```
+
+Launch the game once and close it. The first launch discovers drivers. Audio may be silent until you select one. Open **RS_ASIO-log.txt** and find `AsioHelpers::FindDrivers`. Copy the driver name that appears below it, without the timestamp or `[INFO]` prefix.
+
+In **RS_ASIO.ini**, edit the existing sections. Replace both example names with the exact name from your log. This example uses the first instrument input and the first stereo output pair on one interface.
+
+```ini
+[Asio.Output]
+Driver=Your ASIO Driver
+BaseChannel=0
+
+[Asio.Input.0]
+Driver=Your ASIO Driver
+Channel=0
+```
+
+Channels start at zero. For the second physical input, use `Channel=1`. Leave the other `Driver=` fields empty unless you need a second player or a vocal microphone. Start the game, select **Real Tone Cable** for the instrument and check that you can hear and tune it.
+
+### 3. Choose your output
+
+For interface monitoring alone, you're done. For USB headphones or recording, edit the existing block in **RS_ASIO.ini** and restart the game.
+
+```ini
+[Stream.Output]
+Enable=1
+Type=WindowsAudio
+Device=default
+BufferMilliseconds=0
+PeriodMilliseconds=0
+VolumePercent=100
+AdaptiveLatency=1
+RawMode=0
+Statistics=1
+AutoReconnect=1
+```
+
+- **Headphones:** use `default` or a unique part of the Windows playback device name. The first matching device wins.
+- **OBS or Discord:** set `Device` to the cable's playback endpoint, for example `CABLE Input`. In OBS add an **Audio Input Capture** source and choose the recording endpoint, for example `CABLE Output`. In Discord choose that recording endpoint as the input. A virtual cable must already be installed for this route.
+- **Check the result:** look for `WASAPI output started` in the log. If you hear an echo, turn off duplicate monitoring in your recording software. For timing-sensitive playing, listen directly through the ASIO interface.
+
+> [!IMPORTANT]
+> Keep the ASIO output driver configured. The Windows stream copies the processed game mix from that output. Leave `EnableWasapiOutputs=0` for this setup. Put INI comments on separate lines.
+
+## Comparison with RS ASIO
+
+The baseline is [mdias/rs_asio at 3538497](https://github.com/mdias/rs_asio/commit/3538497e6c193ebabdb31bee17766dd6e371e02a). Both editions support ASIO input and output, driver/host/custom block sizes and optional 44.1 kHz operation.
+
+| Capability | Original RS ASIO | RSASIO+ 1.02 |
+| --- | --- | --- |
+| Monitor through ASIO while recording | [External routing or hardware loopback](https://github.com/mdias/rs_asio/blob/3538497e6c193ebabdb31bee17766dd6e371e02a/docs/streaming/README.md) | Built-in copy to one Windows playback endpoint |
+| Separate USB headphones | Select Windows output or route externally | Keep ASIO active and choose the headphones by name |
+| Buffer control for the extra output | No built-in Windows mirror | Automatic sizing, manual ceiling or fixed target |
+| Independent device clocks | Handled by the external routing setup | Queue feedback and a 129-tap stereo resampler |
+| Windows stream recovery | Depends on external routing | Optional reconnection every 1.5 seconds |
+| Diagnostics | Driver enumeration and setup logs | Driver list, optional debug trace and session statistics |
+
+### Other changes in this fork
+
+- **Audio callback:** the ASIO producer writes to a bounded stereo ring buffer. A separate worker handles Windows playback. Batch reads reduce synchronization work in the render loop.
+- **Audio integrity:** missing playback blocks produce silence instead of replaying stale audio. Integer PCM gain retains fractional percentages, and widening conversions clear unused low bits.
+- **Stability:** corrected COM device releases and virtual memory cleanup. Buffer notifications and capture timestamps now share the same lock.
+- **Control:** disable logging or enable detailed diagnostics independently. The normal log still lists installed ASIO drivers. [See the full configuration](dist/RS_ASIO.ini).
+
+## Measurements
+
+The original project has no equivalent built-in Windows mirror to benchmark. The following measurements compare **two RSASIO+ builds** on one setup with a 48 kHz source, 64-frame ASIO blocks and a 10 ms WASAPI period.
+
+| Windows stream metric | 1.01 | 1.02 |
+| --- | ---: | ---: |
+| Stream duration | 8 min 02 s | 16 min 28 s |
+| Starting queue target | 14.69 ms | 12.65 ms |
+| Final queue target | 12.69 ms | 12.15 ms |
+| Mean software reserve after rendering | 3.11 ms | 2.19 ms |
+| Underrun events / affected frames | 1 / 128 | 3 / 273 |
+| Frames dropped / discarded | 0 / 0 | 0 / 0 |
+
+The mean reserve fell by **0.91 ms (29%)** using unrounded log values. Underrun frames per minute rose slightly from **15.9 to 16.6**. The sessions differed in duration and workload. These logs measure queued audio only. They cannot establish an improvement in instrument-to-headphone latency or native ASIO performance over upstream.
+
+## Tuning and troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| No driver appears | Set `EnableLogging=1`, check that the driver includes 32-bit support and consult the [interface list](UPSTREAM.md#audio-interfaces-reported-to-work-well). |
+| Game audio works but the stream is silent | Check `[Asio.Output]`, `Enable=1` under `[Stream.Output]`, and the Windows device name. Try a different endpoint if ASIO holds the same device exclusively. |
+| Only the Windows stream crackles | Try `AdaptiveLatency=0` and `BufferMilliseconds=18` as a fixed starting point. Increase gradually if the log still reports underruns. |
+| The ASIO output also crackles | Raise the block size one step in the ASIO driver panel. Keep `BufferSizeMode=driver` while testing. |
+| Unsure which build loaded | The 1.02 DLL logs `RSIO+ 1.02`, its original build label. The upstream compatibility version is `0.7.5`. |
 
 <details>
-<summary>Click to expand</summary>
+<summary><strong>How automatic buffering responds to interruptions</strong></summary>
 
-- [Alesis Core 1](https://github.com/mdias/rs_asio/issues/115)
-- [Antelope Audio Zen Go](https://github.com/mdias/rs_asio/issues/294#issuecomment-2212061137)
-- [Antelope Audio Zen Tour](https://github.com/mdias/rs_asio/issues/294)
-- [Arturia AudioFuse](https://github.com/mdias/rs_asio/issues/114)
-- [Arturia MiniFuse 1](https://github.com/mdias/rs_asio/issues/287)
-- [Arturia MiniFuse 2](https://github.com/mdias/rs_asio/issues/282)
-- [Asus Strix Soar](docs/asus_strix_soar/README.md)
-- [Audient Evo 4](docs/audient_evo_4/README.md)
-- [Audient Evo 16](docs/audient_evo_4/README.md)
-- [Audient iD14 Mk II](https://github.com/mdias/rs_asio/issues/553)
-- [Audient iD4](https://github.com/mdias/rs_asio/issues/295)
-- Audient iD22
-- [Avid Mbox Studio](https://github.com/mdias/rs_asio/issues/467)
-- [Behringer GUITAR 2 USB](https://github.com/mdias/rs_asio/issues/246), using ASIO4All
-- [Behringer MIC2 USB](docs/behringer_mic2usb/README.md), using ASIO4All
-- Behringer U-Phoria UM2  [(see this for more details)](https://github.com/mdias/rs_asio/issues/7) **IMPORTANT: needs legacy ASIO driver**
-- [Behringer UMC22](https://github.com/mdias/rs_asio/issues/326)  **IMPORTANT: needs legacy ASIO driver**
-- Behringer UMC1820
-- [Behringer UMC202HD](https://github.com/mdias/rs_asio/issues/610)
-- [Behringer UMC204](https://github.com/mdias/rs_asio/issues/156)
-- [Behringer UMC204HD](https://github.com/mdias/rs_asio/issues/161)
-- [Behringer UMC404HD](https://github.com/mdias/rs_asio/issues/13)
-- [Behringer XENIX Q502USB](https://github.com/mdias/rs_asio/issues/132) **IMPORTANT: needs legacy ASIO driver**
-- [Behringer XR18](https://github.com/mdias/rs_asio/issues/72)
-- [Blackstar BEAM Solo](https://github.com/mdias/rs_asio/issues/575)
-- [BOSS Gigcaster (GCS-8)](docs/boss_gcs_8/README.md)
-- [BOSS GT-1](https://github.com/mdias/rs_asio/issues/494)
-- [BOSS Katana-Air](https://github.com/mdias/rs_asio/issues/359)
-- [BOSS Katana MkII](docs/katana_mk2/README.md)
-- [Creative Live! Audio A3](https://github.com/mdias/rs_asio/issues/412)
-- [Creative Sound Blaster Z](https://github.com/mdias/rs_asio/issues/191)
-- [Darkglass Element](https://github.com/mdias/rs_asio/issues/258)
-- [Devine Centro 2i2o](https://github.com/mdias/rs_asio/issues/513#issuecomment-2733642765)
-- [Donner Livejack Lite 2 In 2 Out](https://github.com/mdias/rs_asio/issues/595)
-- ESI MAYA22 USB
-- [ESI MAYA44 eX](https://github.com/mdias/rs_asio/issues/134) [(Known issues)](#known-issues)
-- [ESI U22 XT](https://github.com/mdias/rs_asio/issues/458)
-- [ESI UGM96](https://github.com/mdias/rs_asio/issues/250) [(Known issues)](#known-issues)
-- [Fender Link I/O](https://github.com/mdias/rs_asio/issues/565)
-- [Fender Mustang Micro Plus](https://github.com/mdias/rs_asio/issues/558#issuecomment-3139856047)
-- [Focusrite Clarett 2Pre Thunderbolt](https://github.com/mdias/rs_asio/issues/146)
-- [Focusrite Clarett 4Pre USB](https://github.com/mdias/rs_asio/issues/42)
-- [Focusrite Clarett 8Pre USB](https://github.com/mdias/rs_asio/issues/158)
-- [Focusrite Saffire 6 USB 2.0](https://github.com/mdias/rs_asio/issues/116)
-- [Fifine Ampli1](/docs/fifine_ampli1/README.md), using ASIO4All
-- Focusrite Saffire Pro 40
-- [Focusrite Scarlett 2i2 1st Gen](https://github.com/mdias/rs_asio/issues/330) [(Known issues)](#known-issues)
-- [Focusrite Scarlett 2i2 2nd Gen](https://github.com/mdias/rs_asio/issues/126) [(Known issues)](#known-issues)
-- [Focusrite Scarlett 2i2 3rd Gen](https://github.com/mdias/rs_asio/issues/208) [(Known issues)](#known-issues)
-- [Focusrite Scarlett 2i2 4th Gen](https://github.com/mdias/rs_asio/issues/405#issuecomment-1876314996) [(Known issues)](#known-issues)
-- [Focusrite Scarlett 2i4 1st Gen](https://github.com/mdias/rs_asio/issues/133) [(Known issues)](#known-issues)
-- Focusrite Scarlett 2i4 2nd Gen [(Known issues)](#known-issues)
-- Focusrite Scarlett 4i4 3rd Gen [(Known issues)](#known-issues)
-- Focusrite Scarlett 6i6 2nd Gen [(Known issues)](#known-issues)
-- [Focusrite Scarlett 8i6 3rd Gen](https://github.com/mdias/rs_asio/issues/208) [(Known issues)](#known-issues)
-- [Focusrite Scarlett 16i16 4th Gen](https://github.com/mdias/rs_asio/issues/405#issuecomment-2527560680) [(Known issues)](#known-issues)
-- [Focusrite Scarlett 18i8 2nd Gen](docs/focusrite_scarlett_18i8_2nd_gen_OR_asio_link_pro/README.md) [(Known issues)](#known-issues)
-- Focusrite Scarlett 18i8 3rd Gen [(Known issues)](#known-issues)
-- Focusrite Scarlett 18i20 2nd Gen [(Known issues)](#known-issues)
-- [Focusrite Scarlett Solo 2nd Gen](docs/focusrite_solo_2-3/README.md) [(Known issues)](#known-issues)
-- [Focusrite Scarlett Solo 3rd Gen](docs/focusrite_solo_2-3/README.md) [(Known issues)](#known-issues)
-- [Focusrite Scarlett Solo 4th Gen](docs/focusrite_solo_4/README.md) [(Known issues)](#known-issues)
-- [Fractal Audio AXE FX III](https://github.com/mdias/rs_asio/issues/347)
-- [Hotone Ampero II Stage](https://github.com/mdias/rs_asio/issues/444)
-- [Hotone Ampero II Stomp](https://github.com/mdias/rs_asio/issues/444)
-- [Hotone Jogg](https://github.com/mdias/rs_asio/issues/533)
-- [IK Multimedia AXE I/O](https://github.com/mdias/rs_asio/issues/147)
-- [IK Multimedia AXE I/O ONE](https://github.com/mdias/rs_asio/issues/490)
-- [IK Multimedia iRig](https://github.com/mdias/rs_asio/issues/164), using ASIO4ALL
-- [IK Multimedia iRig HD 2](https://github.com/mdias/rs_asio/issues/117)
-- [IK Multimedia iRig HD X](https://github.com/mdias/rs_asio/issues/435)
-- [IK Multimedia iRig Pro Duo I/O](docs/irig_pro_duo_io/README.md)
-- [JackRouter ASIO driver](https://github.com/mdias/rs_asio/issues/303)
-- Juli@ XTe
-- Lexicon Alpha
-- [Line6 AMPLIFi 75](https://github.com/mdias/rs_asio/issues/97) **Some limitations apply. Follow the link for more information.**
-- [Line6 HX Stomp](https://github.com/mdias/rs_asio/issues/251)
-- [Line6 POD Go](https://github.com/mdias/rs_asio/pull/171)
-- M-Audio 2x2
-- [M-Audio AIR 192|4](https://github.com/mdias/rs_asio/issues/98)
-- [M-Audio Fast Track 2](https://github.com/mdias/rs_asio/issues/175)
-- [M-Audio Fast Track Pro USB](https://github.com/mdias/rs_asio/issues/225) (reporter had clock issues, check link)
-- [M-Audio Fast Track Ultra 8R](https://github.com/mdias/rs_asio/issues/135)
-- [M-Audio M-Track](https://github.com/mdias/rs_asio/issues/637), using ASIO4ALL
-- M-Audio M-Track Plus II
-- [M-Audio M-Track Solo](https://github.com/mdias/rs_asio/issues/207) NOTE: [there is a report](https://github.com/mdias/rs_asio/issues/562) that the 32-bit drivers are crashing
-- [M-Audio M-Track Duo](https://github.com/mdias/rs_asio/issues/207)
-- [M-Audio MobilePre mkII](https://github.com/mdias/rs_asio/issues/15)
-- [M-Audio ProFire 2626](https://github.com/mdias/rs_asio/issues/212#issuecomment-917706302)
-- [Mackie Big Knob Studio+](https://github.com/mdias/rs_asio/issues/385)
-- [Mackie Onyx 1620i](https://github.com/mdias/rs_asio/issues/239)
-- [Mackie Onyx Artist 1x2](https://github.com/mdias/rs_asio/issues/211)
-- [Mackie Onyx Producer 2x2](https://github.com/mdias/rs_asio/issues/211)
-- [Merging Anubis](https://github.com/mdias/rs_asio/issues/578)
-- [MIDIPLUS Studio S](docs/midiplus_studio_s/README.md)
-- [Miditech AUDIOLINK III](https://github.com/mdias/rs_asio/issues/512), using ASIO4ALL
-- [Mooer Steep I](https://github.com/mdias/rs_asio/issues/524), using WineASIO (Steam Deck + Proton 9.0)
-- [Monoprice Stage Right STi12](https://github.com/mdias/rs_asio/issues/357)
-- MOTU 2408 mk3
-- [MOTU M2](https://github.com/mdias/rs_asio/issues/151)
-- [MOTU M4](https://github.com/mdias/rs_asio/issues/240)
-- MOTU UltraLite AVB
-- [MOTU Ultralite mk4](https://github.com/mdias/rs_asio/issues/95)
-- [Native Instruments Audio Kontrol 1](https://github.com/mdias/rs_asio/issues/131)
-- [Native Instruments Komplete Audio 1](https://github.com/mdias/rs_asio/issues/118)
-- [Native Instruments Komplete Audio 2](https://github.com/mdias/rs_asio/issues/120)
-- Native Instruments Komplete Audio 6
-- [Native Instruments Rig Kontrol 2](https://github.com/mdias/rs_asio/issues/214)
-- [Native Instruments Rig Kontrol 3](https://github.com/mdias/rs_asio/issues/536)
-- [Neumann MT 48](https://github.com/mdias/rs_asio/issues/578)
-- [Neural DSP Nano Cortex](https://github.com/mdias/rs_asio/issues/529)
-- [Neural DSP Quad Cortex](https://github.com/mdias/rs_asio/issues/294)
-- [NUX Mighty Air](https://github.com/mdias/rs_asio/issues/364)
-- [NUX Mighty Lite BT MKII](https://github.com/mdias/rs_asio/issues/446)
-- [NUX Mighty Plug](https://github.com/mdias/rs_asio/issues/117)
-- [NUX Mighty Plug Pro](https://github.com/mdias/rs_asio/issues/117)
-- [NUX Mighty Space](https://github.com/mdias/rs_asio/issues/627)
-- [PositiveGrid Spark 40](https://github.com/mdias/rs_asio/issues/218) (issue reported with limited sample rate support in 2024/07; see linked issue)
-- [Presonus AudioBox Go](https://github.com/mdias/rs_asio/issues/606)
-- [Presonus AudioBox iTwo](https://github.com/mdias/rs_asio/issues/140)
-- [Presonus AudioBox USB 96](https://github.com/mdias/rs_asio/issues/140)
-- [Presonus ioStation 24c](https://github.com/mdias/rs_asio/issues/542)
-- Presonus Quantum 2
-- [Presonus Quantum ES 4](https://github.com/mdias/rs_asio/issues/496)
-- [Presonus Studio 24c](https://github.com/mdias/rs_asio/issues/280)
-- [Presonus StudioLive AR12c](https://github.com/mdias/rs_asio/issues/196)
-- ReaRoute ASIO (Reaper virtual ASIO router)
-- RME Babyface PRO
-- RME HDSPe AIO
-- RME Multiface with HDSPe PCIe
-- Roland Rubix 22
-- Roland Rubix 44
-- [Roland UA-1G](https://github.com/mdias/rs_asio/issues/291#issuecomment-1179084242)
-- [Roland ua55](docs/roland_ua_55/README.md)
-- [Roland V-Studio 100](https://github.com/mdias/rs_asio/issues/91)
-- [Røde AI-1](https://github.com/mdias/rs_asio/issues/339)
-- [Solid State Logic SSL12](https://github.com/mdias/rs_asio/issues/167)
-- [Solid State Logic SSL2+](https://github.com/mdias/rs_asio/issues/167)
-- [Solid State Logic SSL2+ MkII](https://github.com/mdias/rs_asio/issues/167#issuecomment-3352581100)
-- Sonicake Sonic Cube(Use channel 1 for input)
-- [SoundCraft Notepad-8FX](https://github.com/mdias/rs_asio/issues/86)
-- [SoundCraft Notepad-12FX](https://github.com/mdias/rs_asio/issues/86)
-- [SoundCraft Ui24R](https://github.com/mdias/rs_asio/issues/528)
-- Sound Devices MixPre-6 II
-- [Steinberg CI1](https://github.com/mdias/rs_asio/issues/268)
-- [Steinberg IXO12](https://github.com/mdias/rs_asio/issues/495)
-- [Steinberg MR816 CSX](https://github.com/mdias/rs_asio/issues/448)
-- [Steinberg UR12](docs/steinberg_ur12/README.md)
-- [Steinberg UR22](docs/steinberg_ur12/README.md)
-- [Steinberg UR22mkII](docs/steinberg_ur12/README.md)
-- [Steinberg UR22C](https://github.com/mdias/rs_asio/issues/124)
-- [Steinberg UR24C](https://github.com/mdias/rs_asio/issues/341)
-- [Steinberg UR44C](https://github.com/mdias/rs_asio/issues/130)
-- [Sterling Harmony H224](https://github.com/mdias/rs_asio/issues/390)
-- [SuZhou UTECK's Guitar-Cube Chord A](https://github.com/mdias/rs_asio/issues/92)
-- Swissonic UA-2x2
-- [TASCAM US-1200](https://github.com/mdias/rs_asio/issues/590)
-- [TASCAM US-1x2](https://github.com/mdias/rs_asio/issues/266)
-- [TASCAM US-4x4HR](https://github.com/mdias/rs_asio/issues/402)
-- [TC HELICON Blender](https://github.com/mdias/rs_asio/issues/407)
-- [Teyun Q22](https://github.com/mdias/rs_asio/issues/520), using ASIO4All
-- [Teyun Q24](https://github.com/mdias/rs_asio/issues/427), using ASIO4All
-- [TOPPING E2X2 OTG USB](https://github.com/mdias/rs_asio/issues/647)
-- [Universal Audio Apollo Twin USB](https://github.com/mdias/rs_asio/issues/307) (requires older driver)
-- [Universal Audio Volt 1](docs/universal_audio_volt1/README.md)
-- [Universal Audio Volt 2 USB](https://github.com/mdias/rs_asio/issues/462)
-- [Universal Audio Volt 276](docs/universal_audio_volt_276/README.md)
-- [XTONE Smart Stomp](docs/xtone_smartstomp/README.md), using ASIO4All
-- [Yamaha AG06 USB Mixing Console](https://github.com/mdias/rs_asio/issues/81)
-- [Yamaha THR10II](https://github.com/mdias/rs_asio/issues/210)
-- [Yamaha THR30IIW](https://github.com/mdias/rs_asio/issues/210)
-- [Zoom AMS-22](https://github.com/mdias/rs_asio/issues/518)
-- [Zoom G2.1NU](https://github.com/mdias/rs_asio/issues/400)
-- [Zoom G2.1DM](https://github.com/mdias/rs_asio/issues/400)
-- Zoom H2N
-- [Zoom H6](https://github.com/mdias/rs_asio/issues/198)
-- [Zoom LiveTrak L-8](https://github.com/mdias/rs_asio/issues/584)
-- Zoom R24
-- [Zoom U-22](https://github.com/mdias/rs_asio/issues/179)
-- [Zoom U-44](https://github.com/mdias/rs_asio/issues/334)
-- Zoom UAC-2
-- [ZOOM UAC-232](https://github.com/mdias/rs_asio/issues/431)
+With `BufferMilliseconds=0`, the starting target depends on the endpoint period, ASIO block size, sample rate and filter lookahead. The reserve covers the next render request and timing variation. One continuous shortage triggers one increase.
+
+During the first 45 seconds, the target can decrease after three stable seconds. After a later interruption, it waits 12 stable seconds and then steps down every five seconds. The actual queue follows gradually. Each new stream starts with a fresh calculation.
+
+Set `Statistics=1` and `EnableLogging=1`, then close the game to see the final target, minimum and average reserve, clock correction, underruns and dropped frames. [Detailed stream settings](RS_ASIO/RS_ASIO_STREAM_OUTPUT.md)
 
 </details>
 
-### Basic configuration guide
+<details>
+<summary><strong>How to uninstall</strong></summary>
 
-1. Follow installation steps, described [above](#how-to-use)
-1. Run Rocksmith for the first time.
-1. Look into `RS_ASIO-log.txt`, you will see names of drivers
+Close Rocksmith. Remove the three files installed from the ZIP and restore the copies you backed up. Restore your previous Rocksmith.ini values if you changed them.
 
-```txt
-0.456 [INFO]  AsioHelpers::FindDrivers
-0.456 [INFO]    ASIO4ALL v2
-0.457 [INFO]    MOOER USB Audio
-0.457 [INFO]    XMOS USB Audio 2.0 ST 3086
-0.457 [INFO]    ZOOM R16_R24 ASIO Driver
-```
+</details>
 
-4. Copy name of the corresponding driver for the given device (such as `MOOER USB Audio` or `Focusrite USB ASIO`) to the `Driver` property of the `[Asio.Output]`, `[Asio.Input.0]`, `[Asio.Input.1]` and `[Asio.Input.Mic]` blocks of the `RS_ASIO.ini`
-1. Run Rocksmith again
-1. Repeat until there is no cracks in audio. Your goal is to have smallest possible values without cracks. Find smallest possible LatencyBuffer and then gradually set buffer size until there is no cracks.
-    1. Modify LatencyBuffer (try values 4,3,2,1)
-    1. Modify buffersize either in ASIO driver control panel or in `CustomBufferSize` option in the `RS_ASIO.ini` file. For the beginning follow rule of thumb that buffer size should be divisible to 32
-    1. Run Rocksmith
-    1. Look into `RS_ASIO-log.txt` if you experience any issues
+## Source and credits
 
-#### Native 44.1 kHz sample rate
+[Build and test](BUILD_AND_INSTALL_STREAM_OUTPUT.md) &middot; [Release notes](CHANGELOG.md) &middot; [Original documentation](UPSTREAM.md) &middot; [MIT license](LICENSE)
 
-If your interface cannot run at 48 kHz (for example, it is hardware locked to
-44.1 kHz), add this to `RS_ASIO.ini`:
-
-```ini
-[Config]
-GameSampleRate44100=true
-```
-
-This runs the game's audio engine natively at 44.1 kHz, so a 44.1 kHz interface
-needs no external sample-rate conversion.
-It supports the September 2022 build (runtime-tested) and the December 2024
-Learn & Play build (patch sites byte-checked only, not yet runtime-tested).
-Unset or `false` keeps the default 48 kHz behavior; `true` enables 44.1 kHz.
-Other values are unsupported and ignored. Configure your interface for the same
-sample rate.
-
-When `GameSampleRate44100=true` and the cabinet hook installs, the amp-cabinet
-impulse responses are resampled to 44.1 kHz as they load, so tones keep their
-cabinet colouring. `RS_ASIO-log.txt` reports the hook and each conversion.
-
-Only 44.1 kHz is offered as an alternative. The game's note detector uses an
-analysis window fixed in samples, so higher rates shorten it: at 96 kHz the lowest
-detectable pitch rises to about 47 Hz and a bass low E (41.2 Hz) can no longer be
-detected.
-
-### Known issues
-
-- Your interface must support 48 kHz playback unless using `GameSampleRate44100=true` as described above.
-- Doesn't provide a way to open the ASIO control panel (please configure your interface elsewhere for now, if needed).
-- Will need a game reboot if ASIO settings are changed while the game is running (such as changing sample rate, sample type etc).
-- Some Focusrite devices have been reported to only output sound properly when using ASIO buffer sizes of 48, 96 or 192.
-  - When `BufferSizeMode` is set to `driver` in `RS_ASIO.ini`'s `[Asio]` block, this only has to be set in the Focusrite Settings. When `BufferSizeMode` is set to `custom`, set `CustomBufferSize` to the same value.
-  - Changing your windows audio settings to use `2-channel, 24 bit, 48000 Hz (Studio Quality)` format [seems to help with achieving lower buffer sizes](https://github.com/mdias/rs_asio/issues/411).
-- [According to reports](https://github.com/mdias/rs_asio/issues?q=label%3A%22no%2032-bit%20ASIO%20driver%22), newer Focusrite driver releases (after 4.102.4) no longer include 32 bit ASIO drivers required by RS ASIO. You can work around this by using software like voicemeeter to reroute audio to the normal 64 bit drivers.
-- Some ESI ASIO drivers appear to get stuck when quitting Rocksmith, requiring unplugging the USB and plugging it again to be playable again.
-- Hardware hotplugging while the game is running won't be noticed by the game.
-- Game sometimes crash on exit with ASIO4ALL
-
-## Donating
-
-If you wish to donate to the developer of this project, you can do so through [paypal.me/mdiasdonations](https://paypal.me/mdiasdonations). However opening an issue to say "thanks" would be enough.
+Thanks to **Micael Dias** and the [RS ASIO contributors](https://github.com/mdias/rs_asio/graphs/contributors) for the original project. RSASIO+ is maintained independently.

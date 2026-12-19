@@ -18,63 +18,29 @@ RSAsioAudioClientServiceBase<TBaseClientService>::~RSAsioAudioClientServiceBase(
 }
 
 template<typename TBaseClientService>
-void RSAsioAudioClientServiceBase<TBaseClientService>::NotifyNewBuffer()
+bool RSAsioAudioClientServiceBase<TBaseClientService>::NotifyNewBuffer()
 {
-	std::lock_guard<std::mutex> g(m_bufferMutex);
-
-	LARGE_INTEGER li;
-
-	if (QueryPerformanceCounter(&li))
-		m_NewBufferPerfCounter = li.QuadPart;
-	else
-		m_NewBufferPerfCounter = 0;
-
-	m_DataDiscontinuityFlag |= m_NewBufferWaiting;
+	const bool hadPendingBuffer = m_NewBufferWaiting;
+	if constexpr (std::is_same_v<TBaseClientService, IAudioCaptureClient>)
+	{
+		LARGE_INTEGER counter{};
+		m_NewBufferPerfCounter = QueryPerformanceCounter(&counter) ? counter.QuadPart : 0;
+		m_DataDiscontinuityFlag |= hadPendingBuffer;
+	}
 	m_NewBufferWaiting = true;
-
-	if (m_DataDiscontinuityFlag)
-	{
-		++m_NumSequentialDiscontinuities;
-	}
-	else
-	{
-		if (m_NumSequentialDiscontinuities >= 2 && m_IgnoreDiscontinuityLoggingCountdown == 0)
-		{
-			rslog::info_ts() << m_AsioAudioClient.GetAsioDevice().GetIdRef() << " recovered from " << std::dec << m_NumSequentialDiscontinuities << " consecutive xruns. Ignoring for some time." << std::endl;
-			m_IgnoreDiscontinuityLoggingCountdown = 1000;
-		}
-		m_NumSequentialDiscontinuities = 0;
-	}
-
-	if (m_IgnoreDiscontinuityLoggingCountdown == 0)
-	{
-		if (m_NumSequentialDiscontinuities == 1)
-		{
-			rslog::info_ts() << m_AsioAudioClient.GetAsioDevice().GetIdRef() << " xrun" << std::endl;
-		}
-		else if (m_NumSequentialDiscontinuities == 100)
-		{
-			rslog::info_ts() << m_AsioAudioClient.GetAsioDevice().GetIdRef() << " " << std::dec << m_NumSequentialDiscontinuities << " consecute xruns. Ignoring the next ones." << std::endl;
-		}
-	}
-	else
-	{
-		--m_IgnoreDiscontinuityLoggingCountdown;
-	}
+	return !hadPendingBuffer;
 }
 
 template<typename TBaseClientService>
 bool RSAsioAudioClientServiceBase<TBaseClientService>::HasNewBufferWaiting() const
 {
-	std::lock_guard<std::mutex> g(m_bufferMutex);
-
 	return m_NewBufferWaiting;
 }
 
 template<typename TBaseClientService>
-BYTE* RSAsioAudioClientServiceBase<TBaseClientService>::GetBackbufferIfPending(bool resetPendingFlag, UINT64* outOptionalPerfCounter, bool* outOptionalIsDiscontinuity)
+BYTE* RSAsioAudioClientServiceBase<TBaseClientService>::GetBackbufferIfPending(UINT64* outOptionalPerfCounter, bool* outOptionalIsDiscontinuity)
 {
-	std::lock_guard<std::mutex> g(m_bufferMutex);
+	std::lock_guard<std::mutex> g(m_AsioAudioClient.m_bufferMutex);
 	if (!m_NewBufferWaiting)
 	{
 		if (outOptionalPerfCounter)
@@ -89,6 +55,8 @@ BYTE* RSAsioAudioClientServiceBase<TBaseClientService>::GetBackbufferIfPending(b
 		return nullptr;
 	}
 
+	if constexpr (std::is_same_v<TBaseClientService, IAudioCaptureClient>)
+		m_AsioAudioClient.SwapBuffersLocked();
 	std::vector<BYTE>& buffer = m_AsioAudioClient.GetBackBuffer();
 	if (outOptionalPerfCounter)
 	{
@@ -98,11 +66,8 @@ BYTE* RSAsioAudioClientServiceBase<TBaseClientService>::GetBackbufferIfPending(b
 	{
 		*outOptionalIsDiscontinuity = m_DataDiscontinuityFlag;
 	}
-	if (resetPendingFlag)
-	{
-		m_NewBufferWaiting = false;
-		m_DataDiscontinuityFlag = false;
-	}
+	m_NewBufferWaiting = false;
+	m_DataDiscontinuityFlag = false;
 	return buffer.data();
 }
 

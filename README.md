@@ -112,14 +112,15 @@ The baseline is [mdias/rs_asio at 3538497](https://github.com/mdias/rs_asio/comm
 
 The original project has no equivalent built-in Windows mirror to benchmark. The following measurements**RSASIO+ build 1.0.2** on one setup with a 48 kHz source, 64-frame ASIO blocks and a 10 ms WASAPI period.
 
-| Windows stream metric | 1.02 |
-| --- | ---: | ---: |
-| Stream duration | 16 min 28 s |
-| Starting queue target | 12.65 ms |
-| Final queue target | 12.15 ms |
-| Mean software reserve after rendering | 2.19 ms |
-| Underrun events / affected frames | 3 / 273 |
-| Frames dropped / discarded | 0 / 0 |
+| Metric                                      | Value       |
+|---------------------------------------------|-------------|
+| Windows stream metric                       | 1.02        |
+| Stream duration                             | 16 min 28 s |
+| Starting queue target                       | 12.65 ms    |
+| Final queue target                          | 12.15 ms    |
+| Mean software reserve after rendering       | 2.19 ms     |
+| Underrun events / affected frames           | 3 / 273     |
+| Frames dropped / discarded                  | 0 / 0       |
 
 
 

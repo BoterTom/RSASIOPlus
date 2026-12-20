@@ -88,6 +88,7 @@ private:
 	float m_previousGain = -1;
 	bool m_PendingRenderNotify = false;
 	bool m_debug = false;
+	bool m_fastFloat = false;
 	WORD m_validBits = 0;
 	struct Route { ASIOBufferInfo* buffer; ASIOSampleType type; WORD bytes; int mix; };
 	std::vector<Route> m_routes;

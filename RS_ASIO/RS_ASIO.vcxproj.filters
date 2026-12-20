@@ -215,6 +215,9 @@
     <ClCompile Include="AudioProcessing.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="AudioAvx2.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="WasapiStreamOutput.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

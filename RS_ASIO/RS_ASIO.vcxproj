@@ -215,6 +215,12 @@
       <WholeProgramOptimization>false</WholeProgramOptimization>
       <FloatingPointModel>Precise</FloatingPointModel>
     </ClCompile>
+    <ClCompile Include="AudioAvx2.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+      <FloatingPointModel>Precise</FloatingPointModel>
+    </ClCompile>
     <ClCompile Include="AudioProcessing.cpp" />
     <ClCompile Include="WasapiStreamOutput.cpp" />
     <ClCompile Include="crc32.cpp" />

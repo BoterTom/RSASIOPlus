@@ -119,7 +119,21 @@ bool AudioProcessing::CopyConvertFormat(const BYTE* inData, ASIOSampleType inSam
 		return AudioBlit(inData, inStride, outData, outStride, inSampleSize, numFrames);
 	if (inSampleType == outSampleType)
 	{
-		if (inSampleType == ASIOSTFloat32LSB) AudioCopyConvertF2F<float,float>(inData,inStride,outData,outStride,numFrames);
+		if (inSampleType == ASIOSTFloat32LSB)
+		{
+			if (inStride == 4 && outStride == 4)
+			{
+				const auto absMask = _mm_set1_epi32(0x7fffffff);
+				const auto inf = _mm_set1_epi32(0x7f800000);
+				for (; numFrames >= 4; numFrames -= 4, inData += 16, outData += 16)
+				{
+					const auto bits = _mm_loadu_si128((const __m128i*)inData);
+					const auto valid = _mm_cmpgt_epi32(inf, _mm_and_si128(bits, absMask));
+					_mm_storeu_si128((__m128i*)outData, _mm_and_si128(bits, valid));
+				}
+			}
+			AudioCopyConvertF2F<float,float>(inData,inStride,outData,outStride,numFrames);
+		}
 		else AudioCopyConvertF2F<double,double>(inData,inStride,outData,outStride,numFrames);
 		return true;
 	}

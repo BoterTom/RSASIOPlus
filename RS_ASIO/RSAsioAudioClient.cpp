@@ -11,6 +11,7 @@
 #include "Configurator.h"
 #include "WasapiStreamOutput.h"
 #include "RateBridge.h"
+#include "FirDispatch.h"
 
 RSAsioAudioClient::RSAsioAudioClient(RSAsioDevice& asioDevice)
 	: m_AsioDevice(asioDevice)
@@ -238,6 +239,12 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 			m_bridge = std::make_unique<RateBridge>(output ? pFormat->nSamplesPerSec : m_AsioSampleRate,
 				output ? m_AsioSampleRate : pFormat->nSamplesPerSec, maxFrames);
 		}
+		// Select the common direct route once. Mixed and mirrored channels use the general path.
+		m_fastFloat = !resample && numFrames >= 8 && m_gameSampleType == ASIOSTFloat32LSB &&
+			(m_routes[0].type == ASIOSTFloat32LSB || m_routes[0].type == ASIOSTInt32LSB) &&
+			(output ? pFormat->nChannels == 2 && m_routes.size() == 2 && m_routes[0].mix == 0 &&
+				m_routes[1].mix == 1 && m_routes[0].type == m_routes[1].type :
+				pFormat->nChannels == 1 && m_routes.size() == 1) && SupportsAvx2();
 		if (output) m_RenderClient = new RSAsioAudioRenderClient(*this);
 		else m_CaptureClient = new RSAsioAudioCaptureClient(*this);
 		m_UsingEventHandle = useEventCallback;
@@ -634,6 +641,8 @@ void RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx)
     m_AsioDevice.GetSoftwareVolumeScalar(&gain);
     bool signal = false;
     float* const mix = m_mix.data();
+    // Volume transitions retain the existing sample-by-sample ramp.
+    const bool direct = m_fastFloat && std::isfinite(gain) && (m_previousGain < 0 || m_previousGain == gain);
 
     if (m_RenderClient)
     {
@@ -642,7 +651,14 @@ void RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx)
         const float* monitor = mix;
         const float* stream = mix;
         uint32_t streamed = frames;
-        if (fresh && (process || m_StreamOutput))
+        if (fresh && direct)
+        {
+            RenderAvx2((const float*)m_frontBuffer.data(), m_routes[0].buffer->buffers[buffIdx],
+                m_routes[1].buffer->buffers[buffIdx], m_StreamOutput ? mix : nullptr,
+                frames, gain, m_routes[0].type == ASIOSTInt32LSB);
+            m_previousGain = gain;
+        }
+        else if (fresh && (process || m_StreamOutput))
         {
             AudioProcessing::ToFloatStereo(m_frontBuffer.data(), m_gameSampleType, fmt.nChannels, m_bufferNumFrames, mix);
             AudioProcessing::ScaleStereo(mix, m_bufferNumFrames, gain, m_previousGain);
@@ -671,7 +687,7 @@ void RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx)
             m_StreamOutput->PushFloatInterleaved(stream, streamed, 2);
 
         // The host already silenced all unmapped or missing outputs.
-        if (fresh || m_bridge)
+        if (!direct && (fresh || m_bridge))
         {
             for (const auto& ch : m_routes)
             {
@@ -689,6 +705,15 @@ void RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx)
             m_PendingRenderNotify = false;
         }
         m_BuffersWereSwapped = false;
+    }
+    else if (direct)
+    {
+        const auto& ch = m_routes[0];
+        CaptureAvx2(ch.buffer->buffers[buffIdx], (float*)m_frontBuffer.data(), frames, gain,
+            ch.type == ASIOSTInt32LSB);
+        m_previousGain = gain;
+        m_frontBufferFrames = frames;
+        signal = m_CaptureClient->NotifyNewBuffer();
     }
     else
     {

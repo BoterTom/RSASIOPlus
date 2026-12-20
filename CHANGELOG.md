@@ -1,5 +1,20 @@
 # Changelog
 
+## RSASIO+ 1.11
+
+**Faster Float32 audio processing at matching sample rates.** This update optimizes stereo playback and mono capture on AVX2 systems. It also speeds up conversion between Float32 and 32-bit integer ASIO channels. Other CPUs continue to use the compatible processing path.
+
+#### ASIO callback benchmark
+
+| Game ↔ ASIO | 1.1 | 1.11 | Less processing time |
+| --- | ---: | ---: | ---: |
+| Float32 ↔ Float32 | 1.519 µs | 0.608 µs | 60.0% |
+| Float32 ↔ Int32 | 2.651 µs | 0.631 µs | 76.2% |
+
+Median of 10 run averages using a synthetic ASIO driver at 48 kHz, 64 frames, mono input and stereo output, with Windows streaming disabled. These figures measure callback execution time. Buffer sizes, FIR filtering and latency targets are unchanged.
+
+**Upgrading from 1.1** — Close Rocksmith, replace `RS_ASIO.dll` and `avrt.dll`, and keep your existing `RS_ASIO.ini`.
+
 ## RSASIO+ 1.1
 
 ### Highlights

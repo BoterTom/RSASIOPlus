@@ -15,6 +15,10 @@ inline bool SupportsAvx2()
     __cpuidex(cpu, 7, 0);
     return (cpu[1] & (1 << 5)) != 0;
 }
+// Direct routes only. Call with separate buffers of at least 8 frames.
+void RenderAvx2(const float* src, void* left, void* right, float* stream,
+    unsigned frames, float gain, bool integer);
+void CaptureAvx2(const void* src, float* dst, unsigned frames, float gain, bool integer);
 void FirAvx2(const float* samples, const float* c0, const float* c1,
     float mix, float& left, float& right);
 #else

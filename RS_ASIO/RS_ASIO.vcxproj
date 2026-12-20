@@ -181,6 +181,8 @@
     <ClInclude Include="Log.h" />
     <ClInclude Include="MyUnknown.h" />
     <ClInclude Include="Version.h" />
+    <ClInclude Include="FirDispatch.h" />
+    <ClInclude Include="RateBridge.h" />
     <ClInclude Include="StreamQueue.h" />
     <ClInclude Include="CabinetIRFix.h" />
     <ClInclude Include="Patcher.h" />
@@ -207,6 +209,12 @@
   <ItemGroup>
     <ClCompile Include="AsioHelpers.cpp" />
     <ClCompile Include="AsioSharedHost.cpp" />
+    <ClCompile Include="FirAvx2.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+      <FloatingPointModel>Precise</FloatingPointModel>
+    </ClCompile>
     <ClCompile Include="AudioProcessing.cpp" />
     <ClCompile Include="WasapiStreamOutput.cpp" />
     <ClCompile Include="crc32.cpp" />

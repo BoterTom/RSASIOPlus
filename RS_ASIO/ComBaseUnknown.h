@@ -19,7 +19,8 @@ public:
 		if (!ppvObject)
 			return E_POINTER;
 
-		if (riid == __uuidof(IUnknown))
+		*ppvObject = nullptr;
+		if (riid == __uuidof(IUnknown) || riid == __uuidof(TBase))
 		{
 			*ppvObject = this;
 			this->AddRef();

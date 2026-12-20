@@ -14,7 +14,6 @@ public:
 	virtual HRESULT STDMETHODCALLTYPE GetNextPacketSize(UINT32 *pNumFramesInNextPacket) override;
 
 private:
-	bool m_WaitingForBufferRelease = false;
 
 	std::mutex m_mutex;
 };

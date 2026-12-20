@@ -54,67 +54,45 @@ IMPLEMENT_FORWARDER(AvTaskIndexYield);
 IMPLEMENT_FORWARDER(AvTaskIndexYieldCancel);
 IMPLEMENT_FORWARDER(AvThreadOpenTaskIndex);
 
-static void LoadOriginalDll()
+static bool LoadOriginalDll()
 {
-	char sysDir[MAX_PATH] = {};
-	GetSystemDirectoryA(sysDir, MAX_PATH);
-
-	char originalPath[MAX_PATH] = {};
-	snprintf(originalPath, sizeof(originalPath), "%s\\avrt.dll", sysDir);
-
-	std::cout << "Attempting to load original DLL from: " << originalPath << std::endl;
-	hModuleReal = LoadLibraryA(originalPath);
-	if (!hModuleReal)
-	{
-		std::cerr << "Load failed" << std::endl;
-	}
-	else
-	{
-		std::cout << "Load OK; fetching procedure addresses..." << std::endl;
-
-		FILLREALPROCADDRESS(AvCreateTaskIndex);
-		FILLREALPROCADDRESS(AvQuerySystemResponsiveness);
-		FILLREALPROCADDRESS(AvQueryTaskIndexValue);
-		FILLREALPROCADDRESS(AvRevertMmThreadCharacteristics);
-		FILLREALPROCADDRESS(AvRtCreateThreadOrderingGroup);
-		FILLREALPROCADDRESS(AvRtCreateThreadOrderingGroupExA);
-		FILLREALPROCADDRESS(AvRtCreateThreadOrderingGroupExW);
-		FILLREALPROCADDRESS(AvRtDeleteThreadOrderingGroup);
-		FILLREALPROCADDRESS(AvRtJoinThreadOrderingGroup);
-		FILLREALPROCADDRESS(AvRtLeaveThreadOrderingGroup);
-		FILLREALPROCADDRESS(AvRtWaitOnThreadOrderingGroup);
-		FILLREALPROCADDRESS(AvSetMmMaxThreadCharacteristicsA);
-		FILLREALPROCADDRESS(AvSetMmMaxThreadCharacteristicsW);
-		FILLREALPROCADDRESS(AvSetMmThreadCharacteristicsA);
-		FILLREALPROCADDRESS(AvSetMmThreadCharacteristicsW);
-		FILLREALPROCADDRESS(AvSetMmThreadPriority);
-		FILLREALPROCADDRESS(AvSetMultimediaMode);
-		FILLREALPROCADDRESS(AvTaskIndexYield);
-		FILLREALPROCADDRESS(AvTaskIndexYieldCancel);
-		FILLREALPROCADDRESS(AvThreadOpenTaskIndex);
-	}
+	wchar_t sysDir[MAX_PATH]{};
+	const UINT size = GetSystemDirectoryW(sysDir, MAX_PATH);
+	if (!size || size + 10 > MAX_PATH) return false;
+	wcscat_s(sysDir, L"\\avrt.dll");
+	hModuleReal = LoadLibraryW(sysDir);
+	if (!hModuleReal) return false;
+	FILLREALPROCADDRESS(AvCreateTaskIndex);
+	FILLREALPROCADDRESS(AvQuerySystemResponsiveness);
+	FILLREALPROCADDRESS(AvQueryTaskIndexValue);
+	FILLREALPROCADDRESS(AvRevertMmThreadCharacteristics);
+	FILLREALPROCADDRESS(AvRtCreateThreadOrderingGroup);
+	FILLREALPROCADDRESS(AvRtCreateThreadOrderingGroupExA);
+	FILLREALPROCADDRESS(AvRtCreateThreadOrderingGroupExW);
+	FILLREALPROCADDRESS(AvRtDeleteThreadOrderingGroup);
+	FILLREALPROCADDRESS(AvRtJoinThreadOrderingGroup);
+	FILLREALPROCADDRESS(AvRtLeaveThreadOrderingGroup);
+	FILLREALPROCADDRESS(AvRtWaitOnThreadOrderingGroup);
+	FILLREALPROCADDRESS(AvSetMmMaxThreadCharacteristicsA);
+	FILLREALPROCADDRESS(AvSetMmMaxThreadCharacteristicsW);
+	FILLREALPROCADDRESS(AvSetMmThreadCharacteristicsA);
+	FILLREALPROCADDRESS(AvSetMmThreadCharacteristicsW);
+	FILLREALPROCADDRESS(AvSetMmThreadPriority);
+	FILLREALPROCADDRESS(AvSetMultimediaMode);
+	FILLREALPROCADDRESS(AvTaskIndexYield);
+	FILLREALPROCADDRESS(AvTaskIndexYieldCancel);
+	FILLREALPROCADDRESS(AvThreadOpenTaskIndex);
+	return RealFunctions.AvSetMmThreadCharacteristicsW && RealFunctions.AvSetMmThreadPriority &&
+		RealFunctions.AvRevertMmThreadCharacteristics;
 }
 
 static void UnloadOriginalDll()
 {
 	if (hModuleReal)
 	{
-		std::cout << "Unloading original DLL" << std::endl;
-
 		FreeLibrary(hModuleReal);
 		hModuleReal = NULL;
 	}
-}
-
-static void InitConsole()
-{
-	AllocConsole();
-	AttachConsole(GetCurrentProcessId());
-
-	FILE* fDummy = nullptr;
-	freopen_s(&fDummy, "CONOUT$", "w", stdout);
-	freopen_s(&fDummy, "CONOUT$", "w", stderr);
-	freopen_s(&fDummy, "CONIN$", "r", stdin);
 }
 
 static HWND GetGameWindow()
@@ -130,14 +108,12 @@ BOOL APIENTRY DllMain( HMODULE hModule,
     switch (ul_reason_for_call)
     {
     case DLL_PROCESS_ATTACH:
-#ifdef _DEBUG
-		// InitConsole();
-#endif
-		LoadOriginalDll();
+		if (!LoadOriginalDll()) { UnloadOriginalDll(); return FALSE; }
 		if (!LoadLibrary(TEXT("RS_ASIO.dll")))
 		{
 			MessageBox(GetGameWindow(), TEXT("Failed to load RS_ASIO.dll"), TEXT("Error"), MB_OK | MB_ICONERROR);
-			exit(1);
+			UnloadOriginalDll();
+			return FALSE;
 		}
 		
 		break;

@@ -11,7 +11,7 @@
 
 #include <string>
 #include <thread>
-#include <vector>
+#include <memory>
 
 class WasapiStreamOutput
 {
@@ -28,14 +28,15 @@ public:
 	void Stop();
 
 	// Called only by the ASIO callback. These methods do not block or allocate.
-	void PushFromAudio(const BYTE* interleavedData, ASIOSampleType sampleType,
-		DWORD frames, WORD channels, WORD blockAlign);
 	void PushFloatInterleaved(const float* interleavedData, DWORD frames, WORD channels);
 
 private:
+	friend struct StreamOutputTests;
 	void WorkerThread();
+	void Discard(uint32_t frames);
 	void RunEndpoint();
-	void ResetResampler();
+	void ResetResampler(bool discontinuity = false);
+	uint32_t HeldFrames() const;
 	void StoreResamplerFrame(size_t frameIndex, float left, float right);
 	bool EnsureResamplerWindow();
 	float SanitizeSourceSample(float sample);
@@ -44,7 +45,6 @@ private:
 	void UpdateResampleStep(UINT32 rendered);
 
 	AudioRingBuffer m_ring;
-	std::vector<float> m_conversionScratch;
 	std::string m_deviceName;
 	std::string m_logLabel = "Stream.Output";
 	DWORD m_sourceSampleRate = 0;
@@ -71,16 +71,27 @@ private:
 	double m_nominalResampleStep = 1.0;
 	StreamClock m_clock;
 	StreamQueue m_queue{};
-	bool m_autoReconnect = true, m_statistics = true, m_inGap = false;
-	uint32_t m_minReserve = UINT32_MAX;
-	uint64_t m_sumReserve = 0, m_blocks = 0, m_gaps = 0, m_observedUnderrunFrames = 0;
+	bool m_autoReconnect = true, m_inGap = false, m_blockGap = false, m_newGap = false;
+	struct Stats {
+		struct Segment {
+			uint32_t minimum = UINT32_MAX, maximum = 0;
+			uint64_t sum = 0, blocks = 0, gaps = 0, missing = 0;
+			std::array<uint32_t, 501> bins{};
+			void Observe(uint32_t frames, uint32_t rate);
+			double Percentile(unsigned percent) const;
+		} startup, play;
+		Segment* active = nullptr;
+		uint64_t discarded = 0, retries = 0;
+	};
+	std::unique_ptr<Stats> m_stats;
+	HANDLE m_ready = nullptr;
+	std::atomic<uint32_t> m_prime{0};
+	bool m_float = false;
+	WORD m_bits = 0, m_validBits = 0;
 	uint32_t m_outputSampleRate = 0;
 	float m_fadeGain = 0.0f;
 	float m_lastOutput[2] = { 0.0f, 0.0f };
-	bool m_wasUnderrun = true;
+	float m_anchor[2]{};
+	bool m_low = false;
 	uint32_t m_ditherState = 0x9e3779b9u;
-	uint64_t m_clippedSamples = 0;
-	uint64_t m_nonFiniteSamples = 0;
-	uint64_t m_underrunFrames = 0;
-	uint64_t m_recoveredFrames = 0;
 };

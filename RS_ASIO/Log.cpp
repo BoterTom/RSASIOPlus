@@ -12,23 +12,16 @@ namespace rslog
 	std::ostream error(&logFileBuffer);
 	bool DebugEnabled() { return debugEnabled; }
 
-	std::ostream& info_ts()
+	static std::recursive_mutex logMutex;
+	Line::Line(std::ostream& stream, const char* level) : m_lock(logMutex), m_stream(stream)
 	{
-		if (!info) return info;
-		char tmp[16];
+		if (!stream) return;
+		char tmp[24];
 		snprintf(tmp, sizeof(tmp), "%0.3lf", (TimeStamp() - initTimeStamp).GetSeconds());
-
-		return info << tmp << " [INFO]  ";
+		stream << std::dec << tmp << level;
 	}
-
-	std::ostream& error_ts()
-	{
-		if (!error) return error;
-		char tmp[16];
-		snprintf(tmp, sizeof(tmp), "%0.3lf", (TimeStamp() - initTimeStamp).GetSeconds());
-
-		return error << tmp << " [ERROR]  ";
-	}
+	Line info_ts() { return Line(info, " [INFO]  "); }
+	Line error_ts() { return Line(error, " [ERROR]  "); }
 
 	void InitLog()
 	{
@@ -39,8 +32,8 @@ namespace rslog
 			error.setstate(std::ios::badbit);
 			return;
 		}
-		debugEnabled = GetPrivateProfileIntW(L"Config", L"EnableDebug", 0, file.c_str()) != 0;
-		logFileBuffer.open("RS_ASIO-log.txt", std::ios_base::out | std::ios_base::trunc);
+		debugEnabled = logFileBuffer.open("RS_ASIO-log.txt", std::ios_base::out | std::ios_base::trunc) &&
+			GetPrivateProfileIntW(L"Config", L"EnableDebug", 0, file.c_str()) != 0;
 		initTimeStamp = TimeStamp();
 
 	}

@@ -1,0 +1,23 @@
+#pragma once
+#include <cstddef>
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+#include <intrin.h>
+#define RS_FIR_DISPATCH 1
+// Keep AVX code in its own translation unit. Never execute XGETBV before OSXSAVE.
+inline bool SupportsAvx2()
+{
+    int cpu[4]{};
+    __cpuid(cpu, 0);
+    if (cpu[0] < 7) return false;
+    __cpuidex(cpu, 1, 0);
+    constexpr int required = (1 << 27) | (1 << 28);
+    if ((cpu[2] & required) != required || (_xgetbv(0) & 6) != 6) return false;
+    __cpuidex(cpu, 7, 0);
+    return (cpu[1] & (1 << 5)) != 0;
+}
+void FirAvx2(const float* samples, const float* c0, const float* c1,
+    float mix, float& left, float& right);
+#else
+#define RS_FIR_DISPATCH 0
+inline bool SupportsAvx2() { return false; }
+#endif

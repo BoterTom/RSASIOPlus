@@ -12,8 +12,9 @@
 class AudioRingBuffer
 {
 public:
-	bool Initialize(uint32_t capacityFrames)
+	bool Initialize(uint32_t capacityFrames, bool countDrops = true)
 	{
+		m_countDrops = countDrops;
 		if (capacityFrames < 2)
 			capacityFrames = 2;
 
@@ -61,7 +62,7 @@ public:
 		const uint32_t queuedFrames = writeFrame - readFrame;
 		if (frames > m_capacityFrames || frames > m_capacityFrames - queuedFrames)
 		{
-			m_droppedFrames.fetch_add(frames, std::memory_order_relaxed);
+			if (m_countDrops) m_droppedFrames.fetch_add(frames, std::memory_order_relaxed);
 			return false;
 		}
 
@@ -159,5 +160,6 @@ private:
 	// Separate producer and consumer indices to reduce cache-line ping-pong.
 	alignas(64) std::atomic<uint32_t> m_readFrame{ 0 };
 	alignas(64) std::atomic<uint32_t> m_writeFrame{ 0 };
+	bool m_countDrops = true;
 	alignas(64) std::atomic<uint32_t> m_droppedFrames{ 0 };
 };

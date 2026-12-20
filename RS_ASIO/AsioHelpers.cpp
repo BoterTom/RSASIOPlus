@@ -10,7 +10,7 @@ static const TCHAR* INPROC_SERVER = TEXT("InprocServer32");
 template<size_t bufferSize>
 static bool ReadRegistryStringA(std::string& out, HKEY hKey, const TCHAR* valueName)
 {
-	char buffer[bufferSize];
+	alignas(wchar_t) char buffer[bufferSize + sizeof(wchar_t)]{};
 	DWORD dataType = 0;
 	DWORD readSize = bufferSize;
 	LSTATUS regStatus = RegQueryValueEx(hKey, valueName, nullptr, &dataType, (BYTE*)buffer, &readSize);
@@ -24,7 +24,7 @@ static bool ReadRegistryStringA(std::string& out, HKEY hKey, const TCHAR* valueN
 	}
 
 #ifdef UNICODE
-	char converted[bufferSize];
+	char converted[bufferSize + 1]{};
 
 	if (WideCharToMultiByte(CP_ACP, 0, (LPCWSTR)buffer, readSize / sizeof(wchar_t), converted, bufferSize, nullptr, nullptr) == 0)
 		return false;
@@ -40,7 +40,7 @@ static bool ReadRegistryStringA(std::string& out, HKEY hKey, const TCHAR* valueN
 template<size_t bufferSize>
 static bool ReadRegistryStringW(std::wstring& out, HKEY hKey, const TCHAR* valueName)
 {
-	char buffer[bufferSize];
+	alignas(wchar_t) char buffer[bufferSize + sizeof(wchar_t)]{};
 	DWORD dataType = 0;
 	DWORD readSize = bufferSize;
 	LSTATUS regStatus = RegQueryValueEx(hKey, valueName, nullptr, &dataType, (BYTE*)buffer, &readSize);
@@ -56,7 +56,7 @@ static bool ReadRegistryStringW(std::wstring& out, HKEY hKey, const TCHAR* value
 #ifdef UNICODE
 	out = (wchar_t*)buffer;
 #else
-	wchar_t converted[bufferSize];
+	wchar_t converted[bufferSize + 1]{};
 
 	if (MultiByteToWideChar(CP_ACP, 0, buffer, readSize, converted, bufferSize) == 0)
 		return false;
@@ -192,7 +192,7 @@ static std::optional<AsioHelpers::DriverInfo> GetWineAsioInfo()
 				char path[512] = {};
 				if (GetModuleFileNameA(hWineAsio, path, sizeof(path) - 1))
 				{
-					rslog::info << "  Loaded and found at \"" << path << "\"." << std::endl;
+					rslog::info_ts() << "  Loaded and found at \"" << path << "\"." << std::endl;
 
 					AsioHelpers::DriverInfo info;
 					info.Clsid = { 0x48d0c522, 0xbfcc, 0x45cc, { 0x8b, 0x84, 0x17, 0xf2, 0x5f, 0x33, 0xe6, 0xe8 } };
@@ -212,7 +212,7 @@ static std::optional<AsioHelpers::DriverInfo> GetWineAsioInfo()
 			}
 			else
 			{
-				rslog::info << "  Not found." << std::endl;
+				rslog::info_ts() << "  Not found." << std::endl;
 			}
 		}
 	}

@@ -301,6 +301,21 @@ static void TestQueuePolicy()
 
 int main()
 {
+    StreamQueue q{};
+    q.Configure(48000,64,144,0,65,4096,true,0);
+    q.Adjust(45000,false);
+    auto before=q.reserve;
+    q.Adjust(50000,false,false,true);
+    q.Adjust(50100,false,false,true);
+    Check(q.reserve==before,"ignore isolated near misses");
+    q.Adjust(50200,false,false,true);
+    Check(q.reserve==before+24,"guard against repeated low water");
+    q.Adjust(62200,false);
+    Check(q.reserve==before,"low water guard expires");
+    AudioRingBuffer quiet;
+    quiet.Initialize(8,false);
+    float zeros[16]{};
+    Check(quiet.WriteStereo(zeros,8,2) && !quiet.WriteStereo(zeros,8,2) && !quiet.GetDroppedFrames(),"statistics disabled");
     TestClock();
     TestQueuePolicy();
     TestRingBuffer();

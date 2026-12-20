@@ -46,6 +46,7 @@ HRESULT STDMETHODCALLTYPE RSBaseDeviceEnum::GetDefaultAudioEndpoint(EDataFlow da
 	if (!ppEndpoint)
 		return E_POINTER;
 
+	*ppEndpoint = nullptr;
 	if (role < 0 || role >= ERole_enum_count)
 		return E_INVALIDARG;
 
@@ -85,6 +86,8 @@ HRESULT STDMETHODCALLTYPE RSBaseDeviceEnum::GetDevice(LPCWSTR pwstrId, IMMDevice
 	if (!ppDevice)
 		return E_POINTER;
 
+	*ppDevice = nullptr;
+	if (!pwstrId) return E_POINTER;
 	IMMDevice* dev = m_RenderDevices.FindById(pwstrId);
 	if (!dev)
 	{

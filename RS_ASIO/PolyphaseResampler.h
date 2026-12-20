@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FirDispatch.h"
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -18,8 +19,9 @@ public:
     // avoiding a visible phase grid in the rendered audio.
     static constexpr std::size_t PhaseCount = 256;
 
-    void Initialize(double sourceFramesPerOutputFrame)
+    void Initialize(double sourceFramesPerOutputFrame, bool allowAvx2 = true)
     {
+        m_avx2 = allowAvx2 && SupportsAvx2();
         const double ratio = (std::max)(0.000001, sourceFramesPerOutputFrame);
         // Limit bandwidth only when downsampling. At unity/upsampling, preserve
         // the full source Nyquist band.
@@ -74,6 +76,10 @@ public:
         const float phaseBlend = (float)(scaledPhase - (double)phaseIndex);
         const float* c0 = m_coefficients.data() + phaseIndex * TapCount;
         const float* c1 = c0 + TapCount;
+#if RS_FIR_DISPATCH
+        static_assert(TapCount == 129);
+        if (m_avx2) return FirAvx2(interleavedWindow, c0, c1, phaseBlend, left, right);
+#endif
 
 #if defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
         // Accumulate left and right in parallel, preserving tap order and precision.
@@ -124,5 +130,6 @@ public:
 private:
     std::array<float, (PhaseCount + 1) * TapCount> m_coefficients{};
     double m_cutoff = 0.0;
+    bool m_avx2 = false;
     bool m_initialized = false;
 };

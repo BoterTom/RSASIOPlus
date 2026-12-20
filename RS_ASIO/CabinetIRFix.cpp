@@ -8,6 +8,7 @@
 #include <vector>
 #include <mutex>
 #include <map>
+#include <deque>
 #include <complex>
 #include <cmath>
 
@@ -93,7 +94,9 @@ namespace
 	// first kilobyte apart. Equal hashes are not a proof of equal media.
 	std::mutex g_CabinetCacheMutex;
 	std::map<uint64_t, std::vector<unsigned char>> g_CabinetCache;
-	constexpr size_t kCabinetCacheMaxEntries = 128;
+	constexpr size_t kCabinetCacheMaxEntries = 128, kCacheBytes = 8 * 1024 * 1024;
+	std::deque<uint64_t> g_CabinetOrder;
+	size_t g_CabinetBytes = 0;
 
 	uint64_t CabinetCacheKey(const unsigned char* media, size_t size, unsigned rate)
 	{
@@ -388,12 +391,9 @@ namespace
 	// already holds.
 	void ResampleCabinetIR(unsigned char* data, unsigned size, unsigned engineRate)
 	{
-		// Wall-clock cost of the whole hook. The game fades down across a
-		// cabinet swap, so what matters is whether this fits inside that fade;
-		// measure the conversion directly rather than inferring it from logs.
-		LARGE_INTEGER perfFreq, perfStart;
-		QueryPerformanceFrequency(&perfFreq);
-		QueryPerformanceCounter(&perfStart);
+		const bool debug = rslog::DebugEnabled();
+		LARGE_INTEGER perfFreq{}, perfStart{};
+		if (debug) { QueryPerformanceFrequency(&perfFreq); QueryPerformanceCounter(&perfStart); }
 		double hashMs = 0.0;
 		if (!data || size < 0x80 || engineRate == 0)
 			return;
@@ -529,15 +529,17 @@ namespace
 		uint64_t cacheKey = 0;
 		bool haveCacheKey = false;
 		LARGE_INTEGER hashStart, hashEnd;
-		QueryPerformanceCounter(&hashStart);
+		if (debug) QueryPerformanceCounter(&hashStart);
 		if (SafeRead(data, mediaCopy.data(), size))
 		{
 			cacheKey = CabinetCacheKey(mediaCopy.data(), size, engineRate);
 			haveCacheKey = true;
 		}
-		QueryPerformanceCounter(&hashEnd);
-		hashMs = 1000.0 * double(hashEnd.QuadPart - hashStart.QuadPart)
-			/ double(perfFreq.QuadPart);
+		if (debug)
+		{
+			QueryPerformanceCounter(&hashEnd);
+			hashMs = 1000.0 * double(hashEnd.QuadPart - hashStart.QuadPart) / perfFreq.QuadPart;
+		}
 
 		std::vector<std::vector<unsigned char>> encodedPerChannel;
 		bool fromCache = false;
@@ -687,9 +689,21 @@ namespace
 			for (unsigned ch = 0; ch < channels; ++ch)
 				flat.insert(flat.end(), encodedPerChannel[ch].begin(), encodedPerChannel[ch].end());
 			std::lock_guard<std::mutex> lock(g_CabinetCacheMutex);
-			if (g_CabinetCache.size() >= kCabinetCacheMaxEntries)
-				g_CabinetCache.clear();
-			g_CabinetCache.emplace(cacheKey, std::move(flat));
+			if (flat.size() <= kCacheBytes && !g_CabinetCache.count(cacheKey))
+			{
+				while (!g_CabinetOrder.empty() && (g_CabinetOrder.size() >= kCabinetCacheMaxEntries ||
+					g_CabinetBytes + flat.size() > kCacheBytes))
+				{
+					auto oldest = g_CabinetCache.find(g_CabinetOrder.front());
+					g_CabinetBytes -= oldest->second.size();
+					g_CabinetCache.erase(oldest);
+					g_CabinetOrder.pop_front();
+				}
+				g_CabinetOrder.push_back(cacheKey);
+				try { g_CabinetCache.emplace(cacheKey, std::move(flat)); }
+				catch (...) { g_CabinetOrder.pop_back(); throw; }
+				g_CabinetBytes += g_CabinetCache.at(cacheKey).size();
+			}
 		}
 
 		// --- commit: rewrite header rate + partitions in the bank-owned buffer ---
@@ -719,13 +733,12 @@ namespace
 		DWORD restoreIgnored = 0;
 		RedirectedVirtualProtect(data, size, oldProtect, &restoreIgnored);
 
-		LARGE_INTEGER perfEnd;
-		QueryPerformanceCounter(&perfEnd);
-		const double elapsedMs = 1000.0 * double(perfEnd.QuadPart - perfStart.QuadPart)
-			/ double(perfFreq.QuadPart);
-
+		if (ok && !debug) return;
 		if (ok)
 		{
+			LARGE_INTEGER perfEnd;
+			QueryPerformanceCounter(&perfEnd);
+			const double elapsedMs = 1000.0 * double(perfEnd.QuadPart - perfStart.QuadPart) / perfFreq.QuadPart;
 			rslog::info_ts() << "CABINET_IR_RESAMPLE: resampled cabinet IR "
 				<< mediaRate << " -> " << engineRate << " Hz (" << partCount
 				<< " partitions, " << irLength << " samples, " << channels
@@ -747,7 +760,8 @@ namespace
 		// Still runs before the engine acts on the header: the stolen
 		// instructions we return to are only the null-check, and the rate
 		// comparison that decides accept/reject is further down.
-		ResampleCabinetIR(data, size, engineRate);
+		try { ResampleCabinetIR(data, size, engineRate); }
+		catch (const std::bad_alloc&) { rslog::error_ts() << "Cabinet conversion out of memory" << std::endl; }
 	}
 
 	// Where execution resumes: the instruction after the five bytes we steal.

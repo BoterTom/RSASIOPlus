@@ -18,10 +18,10 @@ static RSConfig& GetConfig()
 	return config;
 }
 
-unsigned GetGameSampleRate()
-{
-	return GetConfig().gameSampleRate44100 ? 44100 : 48000;
-}
+static unsigned activeRate = 48000;
+bool Wants44100() { return GetConfig().gameSampleRate44100; }
+void Confirm44100() { activeRate = 44100; }
+unsigned GetGameSampleRate() { return activeRate; }
 
 const RSStreamOutputConfig& GetStreamOutputConfig()
 {
@@ -150,7 +150,7 @@ static bool parseIntString(const std::string& s, int& out)
 
 static void LoadConfigIni(RSConfig& out)
 {
-	const std::string cfgPath = ConvertWStrToStr(GetConfigFilePath());
+	const auto cfgPath = GetConfigFilePath();
 	if (cfgPath.size() == 0)
 		return;
 
@@ -181,6 +181,7 @@ static void LoadConfigIni(RSConfig& out)
 	while (std::getline(file, currentLine))
 	{
 		++line;
+		if (line == 1 && currentLine.compare(0, 3, "\xef\xbb\xbf") == 0) currentLine.erase(0, 3);
 		currentLine = trimString(currentLine);
 		if (currentLine.empty())
 			continue;
@@ -226,7 +227,7 @@ static void LoadConfigIni(RSConfig& out)
 			const size_t posEqual = currentLine.find('=');
 			if (posEqual != std::string::npos)
 			{
-				key = toLowerString(currentLine.substr(0, posEqual));
+				key = toLowerString(trimString(currentLine.substr(0, posEqual)));
 				val = trimString(currentLine.substr(posEqual + 1));
 			}
 
@@ -338,7 +339,7 @@ static void LoadConfigIni(RSConfig& out)
 					else if (key == "basechannel")
 					{
 						int c = 0;
-						if (parseIntString(val, c) && c >= 0)
+						if (parseIntString(val, c) && c >= 0 && c < 65535)
 						{
 							out.asioConfig.output.baseChannel = (unsigned)c;
 						}
@@ -352,7 +353,7 @@ static void LoadConfigIni(RSConfig& out)
 						if (val.length() > 0)
 						{
 							int c = 0;
-							if (parseIntString(val, c) && c >= 0)
+							if (parseIntString(val, c) && c >= 0 && c < 65535)
 							{
 								out.asioConfig.output.altBaseChannel = (unsigned)c;
 							}
@@ -403,7 +404,7 @@ static void LoadConfigIni(RSConfig& out)
 					else if (key == "channel")
 					{
 						int c = 0;
-						if (parseIntString(val, c) && c >= 0)
+						if (parseIntString(val, c) && c >= 0 && c < 65535)
 						{
 							asioInputConfig.useChannel = (unsigned)c;
 						}

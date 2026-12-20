@@ -17,12 +17,32 @@ RSAsioAudioClientServiceBase<TBaseClientService>::~RSAsioAudioClientServiceBase(
 
 }
 
+// Each external service reference pins the parent. The initial reference
+// belongs to the parent itself and is released only at teardown.
+template<typename T>
+ULONG STDMETHODCALLTYPE RSAsioAudioClientServiceBase<T>::AddRef()
+{
+	m_AsioAudioClient.AddRef();
+	return ComBaseUnknown<T>::AddRef();
+}
+
+template<typename T>
+ULONG STDMETHODCALLTYPE RSAsioAudioClientServiceBase<T>::Release()
+{
+	auto* parent = &m_AsioAudioClient;
+	const ULONG refs = ComBaseUnknown<T>::Release();
+	if (refs) parent->Release();
+	return refs;
+}
+
 template<typename TBaseClientService>
 bool RSAsioAudioClientServiceBase<TBaseClientService>::NotifyNewBuffer()
 {
 	const bool hadPendingBuffer = m_NewBufferWaiting;
 	if constexpr (std::is_same_v<TBaseClientService, IAudioCaptureClient>)
 	{
+		m_Position = m_NextPosition;
+		m_NextPosition += m_AsioAudioClient.m_frontBufferFrames;
 		LARGE_INTEGER counter{};
 		m_NewBufferPerfCounter = QueryPerformanceCounter(&counter) ? counter.QuadPart : 0;
 		m_DataDiscontinuityFlag |= hadPendingBuffer;
@@ -38,9 +58,10 @@ bool RSAsioAudioClientServiceBase<TBaseClientService>::HasNewBufferWaiting() con
 }
 
 template<typename TBaseClientService>
-BYTE* RSAsioAudioClientServiceBase<TBaseClientService>::GetBackbufferIfPending(UINT64* outOptionalPerfCounter, bool* outOptionalIsDiscontinuity)
+BYTE* RSAsioAudioClientServiceBase<TBaseClientService>::GetBackbufferIfPending(UINT64* outOptionalPerfCounter, bool* outOptionalIsDiscontinuity, UINT64* position)
 {
 	std::lock_guard<std::mutex> g(m_AsioAudioClient.m_bufferMutex);
+	if (position) *position = m_NewBufferWaiting ? m_Position : 0;
 	if (!m_NewBufferWaiting)
 	{
 		if (outOptionalPerfCounter)
@@ -66,6 +87,7 @@ BYTE* RSAsioAudioClientServiceBase<TBaseClientService>::GetBackbufferIfPending(U
 	{
 		*outOptionalIsDiscontinuity = m_DataDiscontinuityFlag;
 	}
+	m_WaitingForBufferRelease = true;
 	m_NewBufferWaiting = false;
 	m_DataDiscontinuityFlag = false;
 	return buffer.data();

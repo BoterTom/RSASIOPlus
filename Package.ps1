@@ -1,9 +1,12 @@
 param([string]$Destination = (Join-Path $PSScriptRoot 'bin'))
 $ErrorActionPreference = 'Stop'
-$folder = Join-Path $Destination 'RSIO+ 1.02'
+$version = (Select-String -Path "$PSScriptRoot/RS_ASIO/Version.h" -Pattern '^#define RSASIO_PLUS_VERSION "([^"]+)"').Matches.Groups[1].Value
+if (!$version) { throw "Version missing" }
+$label = "RSASIO+ $version"
+$folder = Join-Path $Destination $label
 $archive = "$folder.zip"
 if ((Test-Path -LiteralPath $folder) -or (Test-Path -LiteralPath $archive)) {
-    throw "Choose a destination without an existing RSIO+ 1.02 package."
+    throw "Choose a destination without an existing $label package."
 }
 $release = Join-Path $PSScriptRoot 'bin\Win32\Release'
 $files = @((Join-Path $release 'RS_ASIO.dll'), (Join-Path $release 'avrt.dll'), (Join-Path $PSScriptRoot 'dist\RS_ASIO.ini'))
@@ -13,11 +16,11 @@ foreach ($file in $files[0..1]) {
     if ([BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x14c) { throw "Expected x86 DLL $file" }
 }
 $binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($files[0]))
-foreach ($tag in 'RSIO+ 1.02','RSASIO_GetVersion','adaptivelatency','autoreconnect','statistics') {
+foreach ($tag in $label,'RSASIO_GetVersion','adaptivelatency','autoreconnect','statistics') {
     if (!$binary.Contains($tag)) { throw "Missing build marker $tag" }
 }
 $ini = Get-Content -Raw -LiteralPath $files[2]
-if (!$ini.Contains('RSIO+ 1.02') -or $ini.Contains('[Stream.Output2]')) { throw 'Unexpected configuration' }
+if (!$ini.Contains('[Stream.Output]') -or $ini.Contains('[Stream.Output2]')) { throw 'Unexpected configuration' }
 New-Item -ItemType Directory -Path $folder | Out-Null
 Copy-Item -LiteralPath $files -Destination $folder
 [IO.Compression.ZipFile]::CreateFromDirectory($folder,$archive)

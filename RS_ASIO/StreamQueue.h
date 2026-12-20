@@ -10,6 +10,8 @@ struct StreamQueue
     uint32_t period, reserve, floor, ceiling, step, margin;
     uint32_t started, lastChange, lastGap;
     bool adaptive, startup, recovering, inGap;
+    uint32_t lastLow = 0;
+    unsigned lowCount = 0;
 
     void Configure(uint32_t rate, uint32_t callback, uint32_t periodFrames,
         uint32_t configured, uint32_t lookahead, uint32_t capacity, bool adapt, uint32_t now)
@@ -30,7 +32,8 @@ struct StreamQueue
             : configured ? ceiling : (std::min)(room, lookahead + callback + step);
         if (!adaptive) ceiling = reserve;
         margin = (std::max)(period, 4 * callback);
-        started = lastChange = lastGap = now;
+        started = lastChange = lastGap = lastLow = now;
+        lowCount = 0;
         startup = recovering = true;
         inGap = false;
     }
@@ -41,14 +44,29 @@ struct StreamQueue
         return queued > normal + margin ? uint32_t(queued - normal) : 0;
     }
 
-    void Adjust(uint32_t now, bool gap)
+    void Adjust(uint32_t now, bool gap, bool newGap = false, bool nearEmpty = false)
     {
         if (!adaptive) return;
         if (startup && now - started >= 45000) startup = false;
+        // A single late wakeup is normal. Three low-water events close together
+        // buy half a millisecond before the next one turns into a dropout.
+        if (nearEmpty && !gap && !startup)
+        {
+            if (now - lastLow > 1000) lowCount = 0;
+            lastLow = now;
+            if (++lowCount >= 3 && now - lastChange >= 3000)
+            {
+                reserve = (std::min)(ceiling, reserve + (step + 1) / 2);
+                lastGap = lastChange = now;
+                recovering = false;
+                lowCount = 0;
+            }
+        }
         if (gap)
         {
+            lowCount = 0;
             // Count a continuous dropout once, even across many render calls.
-            if (!inGap)
+            if (!inGap || newGap)
             {
                 reserve = (std::min)(ceiling, reserve + step);
                 lastChange = now;

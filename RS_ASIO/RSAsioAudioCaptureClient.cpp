@@ -23,7 +23,7 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioCaptureClient::GetBuffer(BYTE **ppData, UIN
 
 	bool isDiscontinuity = true;
 	UINT64 backbufferTimestamp = 0;
-	BYTE* backbuffer = GetBackbufferIfPending(&backbufferTimestamp, &isDiscontinuity);
+	BYTE* backbuffer = GetBackbufferIfPending(&backbufferTimestamp, &isDiscontinuity, pu64DevicePosition);
 
 	*ppData = backbuffer;
 	*pNumFramesToRead = backbuffer ? m_AsioAudioClient.GetBackBufferNumFrames() : 0;
@@ -43,19 +43,14 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioCaptureClient::GetBuffer(BYTE **ppData, UIN
 	}
 	*pdwFlags = dwOutFlags;
 
-	// not implemented
-	if (pu64DevicePosition)
-	{
-		*pu64DevicePosition = 0;
-	}
-
 	if (pu64QPCPosition)
 	{
-		*pu64QPCPosition = backbufferTimestamp;
+		static const UINT64 frequency = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return UINT64(f.QuadPart); }();
+		*pu64QPCPosition = frequency ? (backbufferTimestamp / frequency) * 10000000 +
+			(backbufferTimestamp % frequency) * 10000000 / frequency : 0;
 	}
 
 	if (!backbuffer) return AUDCLNT_S_BUFFER_EMPTY;
-	m_WaitingForBufferRelease = true;
 
 	return S_OK;
 }

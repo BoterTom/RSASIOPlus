@@ -9,7 +9,8 @@
 #include <avrt.h>
 
 #include "WasapiStreamOutput.h"
-#include "AudioProcessing.h"
+#include <new>
+#include "ComBaseUnknown.h"
 #include "Log.h"
 #include "Utils.h"
 
@@ -19,6 +20,23 @@
 
 namespace
 {
+	// The callback owns only its wake event. All device work stays on the worker.
+	class DefaultWatcher final : public ComBaseUnknown<IMMNotificationClient>
+	{
+	public:
+		HANDLE changed = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+		~DefaultWatcher() { if (changed) CloseHandle(changed); }
+		HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR) override
+		{
+			if (flow == eRender && role == eConsole) SetEvent(changed);
+			return S_OK;
+		}
+		HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return S_OK; }
+		HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return S_OK; }
+		HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { return S_OK; }
+		HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+	};
+
 	static std::wstring ToWide(const std::string& value)
 	{
 		if (value.empty())
@@ -72,6 +90,11 @@ namespace
 			return device;
 		}
 
+		if (wanted.front() == L'{')
+		{
+			IMMDevice* exact = nullptr;
+			if (SUCCEEDED(enumerator->GetDevice(ToWide(configuredName).c_str(), &exact))) return exact;
+		}
 		IMMDeviceCollection* collection = nullptr;
 		HRESULT hr = enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &collection);
 		if (FAILED(hr) || !collection)
@@ -92,21 +115,23 @@ namespace
 				if (GetFriendlyName(candidate, friendlyName))
 				{
 					const std::wstring lowered = ToLower(friendlyName);
-					if (lowered.find(wanted) != std::wstring::npos)
+					if (lowered == wanted || (!result && lowered.find(wanted) != std::wstring::npos))
 					{
+						if (result) result->Release();
 						result = candidate;
 						candidate = nullptr;
-						rslog::info_ts() << logLabel << ": selected Windows endpoint: " << ConvertWStrToStr(friendlyName) << std::endl;
+						if (lowered == wanted) break;
 					}
 				}
 				if (candidate)
 					candidate->Release();
 			}
-			if (result)
-				break;
 		}
 
 		collection->Release();
+		std::wstring selected;
+		if (result && GetFriendlyName(result, selected))
+			rslog::info_ts() << logLabel << ": selected Windows endpoint: " << ConvertWStrToStr(selected) << std::endl;
 		if (!result)
 			rslog::error_ts() << logLabel << ": no active render endpoint matched Device=" << configuredName << std::endl;
 		return result;
@@ -200,17 +225,16 @@ namespace
 
 	static void WriteSample(BYTE* destination, float input, bool isFloat,
 		WORD containerBitsPerSample, WORD validBitsPerSample,
-		uint32_t& ditherState, uint64_t& clippedSamples, uint64_t& nonFiniteSamples)
+		uint32_t& ditherState)
 	{
 		double sample = (double)input;
 		if (!std::isfinite(sample))
 		{
-			++nonFiniteSamples;
 			sample = 0.0;
 		}
 
 		// Float endpoints retain headroom above +/-1.0. Integer PCM cannot, so
-		// clipping is counted and saturation is applied only at that boundary.
+		// saturation is applied only at that boundary.
 		if (isFloat)
 		{
 			if (containerBitsPerSample == 32)
@@ -225,14 +249,12 @@ namespace
 			return;
 		}
 
-		if (sample > 1.0 || sample < -1.0)
-			++clippedSamples;
 		sample = (std::max)(-1.0, (std::min)(1.0, sample));
 		const double dither = sample == 0.0 ? 0.0 : TpdfDither(ditherState);
 
 		const int64_t negativeLimit = -(int64_t)(1ULL << (validBitsPerSample - 1));
 		const int64_t positiveLimit = (int64_t)((1ULL << (validBitsPerSample - 1)) - 1);
-		const double scale = sample < 0.0 ? (double)(-negativeLimit) : (double)positiveLimit;
+		const double scale = (double)(-negativeLimit);
 		const int64_t quantized = (int64_t)std::floor(sample * scale + dither + 0.5);
 		const int64_t value = (std::max)(negativeLimit, (std::min)(positiveLimit, quantized));
 		const unsigned alignment = containerBitsPerSample - validBitsPerSample;
@@ -265,7 +287,7 @@ bool WasapiStreamOutput::Initialize(const std::string& deviceName, DWORD sourceS
 		return false;
 
 	m_deviceName = deviceName;
-	m_statistics = statistics;
+	m_stats.reset(statistics && rslog::DebugEnabled() ? new (std::nothrow) Stats{} : nullptr);
 	m_autoReconnect = autoReconnect;
 	m_sourceSampleRate = sourceSampleRate;
 	m_maxCallbackFrames = maxCallbackFrames;
@@ -282,25 +304,9 @@ bool WasapiStreamOutput::Initialize(const std::string& deviceName, DWORD sourceS
 		((m_bufferMilliseconds ? m_bufferMilliseconds : 20) + m_periodMilliseconds + 50) / 1000;
 	const uint64_t callbackCapacity = (uint64_t)maxCallbackFrames * 8;
 	const uint32_t capacity = (uint32_t)(std::min<uint64_t>((std::max)(requestedCapacity, callbackCapacity), 1u << 20));
-	if (!m_ring.Initialize(capacity))
+	if (!m_ring.Initialize(capacity, !!m_stats))
 	{
 		rslog::error_ts() << m_logLabel << ": failed to allocate the audio queue" << std::endl;
-		return false;
-	}
-
-	if ((uint64_t)maxCallbackFrames * 2 > (std::numeric_limits<size_t>::max)())
-	{
-		rslog::error_ts() << m_logLabel << ": callback buffer size is too large" << std::endl;
-		return false;
-	}
-
-	try
-	{
-		m_conversionScratch.resize((size_t)maxCallbackFrames * 2);
-	}
-	catch (...)
-	{
-		rslog::error_ts() << m_logLabel << ": failed to allocate the conversion buffer" << std::endl;
 		return false;
 	}
 
@@ -318,18 +324,15 @@ void WasapiStreamOutput::Start()
 	m_ring.Reset();
 	ResetResampler();
 	m_queue = {};
-	m_minReserve = UINT32_MAX;
-	m_sumReserve = m_blocks = m_gaps = m_observedUnderrunFrames = 0;
+	if (m_stats) *m_stats = {};
 	m_inGap = false;
-	m_underrunFrames = 0;
-	m_recoveredFrames = 0;
-	m_clippedSamples = 0;
-	m_nonFiniteSamples = 0;
 	m_ditherState = 0x9e3779b9u;
 	m_stopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
-	if (!m_stopEvent)
+	m_ready = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+	if (!m_stopEvent || !m_ready)
 	{
 		rslog::error_ts() << m_logLabel << ": failed to create stop event (" << GetLastError() << ")" << std::endl;
+		Stop();
 		return;
 	}
 
@@ -339,8 +342,7 @@ void WasapiStreamOutput::Start()
 	}
 	catch (...)
 	{
-		CloseHandle(m_stopEvent);
-		m_stopEvent = nullptr;
+		Stop();
 		rslog::error_ts() << m_logLabel << ": failed to create WASAPI worker thread" << std::endl;
 	}
 }
@@ -351,6 +353,9 @@ void WasapiStreamOutput::Stop()
 		SetEvent(m_stopEvent);
 	if (m_worker.joinable())
 		m_worker.join();
+	m_prime.store(0);
+	if (m_ready) CloseHandle(m_ready);
+	m_ready = nullptr;
 	if (m_stopEvent)
 	{
 		CloseHandle(m_stopEvent);
@@ -360,59 +365,16 @@ void WasapiStreamOutput::Stop()
 	ResetResampler();
 }
 
-void WasapiStreamOutput::PushFromAudio(const BYTE* interleavedData, ASIOSampleType sampleType,
-	DWORD frames, WORD channels, WORD blockAlign)
-{
-	if (!m_initialized || !interleavedData || frames == 0 || channels == 0 ||
-		(size_t)frames > m_conversionScratch.size() / 2)
-		return;
-
-	const WORD sampleSize = GetAsioSampleTypeNumBytes(sampleType);
-	if (sampleSize == 0 || blockAlign < sampleSize * channels)
-		return;
-
-	// Rocksmith commonly supplies interleaved float32 stereo. Enqueue that
-	// directly and avoid two format-conversion passes through the scratch area.
-	if (sampleType == ASIOSTFloat32LSB)
-	{
-		if (channels == 2 && blockAlign == sizeof(float) * 2)
-		{
-			m_ring.WriteStereo(reinterpret_cast<const float*>(interleavedData), frames, 2);
-			return;
-		}
-		if (channels == 1 && blockAlign == sizeof(float))
-		{
-			m_ring.WriteStereo(reinterpret_cast<const float*>(interleavedData), frames, 1);
-			return;
-		}
-	}
-
-	BYTE* scratch = reinterpret_cast<BYTE*>(m_conversionScratch.data());
-	AudioProcessing::CopyConvertFormat(interleavedData, sampleType, blockAlign, frames,
-		scratch, ASIOSTFloat32LSB, sizeof(float) * 2);
-
-	if (channels > 1)
-	{
-		AudioProcessing::CopyConvertFormat(interleavedData + sampleSize, sampleType, blockAlign, frames,
-			scratch + sizeof(float), ASIOSTFloat32LSB, sizeof(float) * 2);
-	}
-	else
-	{
-		for (DWORD i = 0; i < frames; ++i)
-			m_conversionScratch[(size_t)i * 2 + 1] = m_conversionScratch[(size_t)i * 2];
-	}
-
-	m_ring.WriteStereo(m_conversionScratch.data(), frames, 2);
-}
-
 void WasapiStreamOutput::PushFloatInterleaved(const float* interleavedData, DWORD frames, WORD channels)
 {
-	if (!m_initialized || !interleavedData || frames == 0 || channels == 0)
+	if (!m_ready || !interleavedData || frames == 0 || channels == 0)
 		return;
 	m_ring.WriteStereo(interleavedData, frames, channels);
+	const auto threshold = m_prime.load(std::memory_order_acquire);
+	if (threshold && m_ring.GetAvailableFrames() >= threshold) SetEvent(m_ready);
 }
 
-void WasapiStreamOutput::ResetResampler()
+void WasapiStreamOutput::ResetResampler(bool discontinuity)
 {
 	m_firWindow.fill(0.0f);
 	m_firFramesLoaded = PolyphaseResampler::TapCount / 2;
@@ -420,10 +382,15 @@ void WasapiStreamOutput::ResetResampler()
 	m_usingDirectPath = m_outputSampleRate != 0 && m_sourceSampleRate == m_outputSampleRate;
 	m_resamplePhase = 0.0;
 	m_resampleStep = m_nominalResampleStep;
-	m_clock = {};
-	m_fadeGain = 0.0f;
-	m_lastOutput[0] = m_lastOutput[1] = 0.0f;
-	m_wasUnderrun = true;
+	if (!discontinuity)
+	{
+		m_clock = {};
+		m_lastOutput[0] = m_lastOutput[1] = 0.f;
+	}
+	else m_clock.filtered = 0;
+	m_anchor[0] = m_lastOutput[0];
+	m_anchor[1] = m_lastOutput[1];
+	m_fadeGain = 0.f;
 }
 
 void WasapiStreamOutput::StoreResamplerFrame(size_t frameIndex, float left, float right)
@@ -437,7 +404,6 @@ float WasapiStreamOutput::SanitizeSourceSample(float sample)
 {
 	if (!std::isfinite(sample))
 	{
-		++m_nonFiniteSamples;
 		return 0.0f;
 	}
 	return sample;
@@ -458,24 +424,22 @@ bool WasapiStreamOutput::EnsureResamplerWindow()
 	return true;
 }
 
+uint32_t WasapiStreamOutput::HeldFrames() const
+{
+	// Exclude history and the integer part of the next pending source advance.
+	const uint32_t future = uint32_t(m_firFramesLoaded) - PolyphaseResampler::TapCount / 2;
+	return future - (std::min)(future, uint32_t(m_resamplePhase));
+}
+
 void WasapiStreamOutput::UpdateResampleStep(UINT32 rendered)
 {
 	const double dt = (std::min)(0.1, double(rendered) / m_outputSampleRate);
-	const uint32_t held = (uint32_t)m_firFramesLoaded - PolyphaseResampler::TapCount / 2;
-	const uint32_t queued = m_ring.GetAvailableFrames() + held;
-	if (m_statistics)
-	{
-		m_minReserve = (std::min)(m_minReserve, queued);
-		m_sumReserve += queued;
-		++m_blocks;
-	}
-
-	const bool gap = m_observedUnderrunFrames != m_underrunFrames;
-	m_observedUnderrunFrames = m_underrunFrames;
+	const uint32_t queued = m_ring.GetAvailableFrames() + HeldFrames();
 	const DWORD now = GetTickCount();
-	m_queue.Adjust(now, gap);
+	m_queue.Adjust(now, m_blockGap, m_newGap, m_low);
+	if (m_stats) m_stats->active->Observe(queued, m_sourceSampleRate);
 	const double error = (double(queued) - m_queue.reserve) / m_sourceSampleRate;
-	m_clock.Update(error, dt, !gap && now - m_queue.lastChange >= 6000);
+	if (!m_blockGap) m_clock.Update(error, dt, now - m_queue.lastChange >= 6000);
 	m_resampleStep = m_nominalResampleStep * (1.0 + m_clock.correction);
 }
 
@@ -525,15 +489,10 @@ bool WasapiStreamOutput::GetResampledFrame(float& left, float& right)
 
 void WasapiStreamOutput::RenderFrames(BYTE* output, UINT32 frames, const WAVEFORMATEX* format)
 {
-	bool isFloat = false;
-	WORD containerBitsPerSample = 0;
-	WORD validBitsPerSample = 0;
-	if (!GetFormatProperties(format, isFloat, containerBitsPerSample, validBitsPerSample))
-	{
-		memset(output, 0, (size_t)frames * format->nBlockAlign);
-		return;
-	}
-
+	const bool isFloat = m_float;
+	const WORD containerBitsPerSample = m_bits, validBitsPerSample = m_validBits;
+	m_blockGap = m_newGap = false;
+	if (m_stats) m_stats->active = GetTickCount() - m_queue.started < 45000 ? &m_stats->startup : &m_stats->play;
 	const WORD channels = format->nChannels;
 	const WORD bytesPerSample = containerBitsPerSample / 8;
 	const float volume = (float)m_volumePercent / 100.0f;
@@ -548,71 +507,110 @@ void WasapiStreamOutput::RenderFrames(BYTE* output, UINT32 frames, const WAVEFOR
 		const bool hasAudio = GetResampledFrame(left, right);
 		if (!hasAudio)
 		{
-			if (!m_inGap) ++m_gaps;
+			m_blockGap = true;
+			m_newGap |= !m_inGap;
+			if (m_stats) { m_stats->active->gaps += !m_inGap; ++m_stats->active->missing; }
+			if (!m_inGap)
+			{
+				m_anchor[0] = m_lastOutput[0];
+				m_anchor[1] = m_lastOutput[1];
+				m_fadeGain = 1.f;
+			}
 			m_inGap = true;
-			++m_underrunFrames;
-			m_wasUnderrun = true;
-			m_fadeGain = (std::max)(0.0f, m_fadeGain - fadeStep);
-			left = m_lastOutput[0] * m_fadeGain;
-			right = m_lastOutput[1] * m_fadeGain;
+			m_fadeGain = (std::max)(0.f, m_fadeGain - fadeStep);
+			left = m_anchor[0] * m_fadeGain;
+			right = m_anchor[1] * m_fadeGain;
 		}
 		else
 		{
-			m_inGap = false;
-			if (m_wasUnderrun)
+			if (m_inGap)
 			{
-				m_fadeGain = (std::min)(1.0f, m_fadeGain + fadeStep);
-				if (m_fadeGain >= 1.0f)
-					m_wasUnderrun = false;
+				m_anchor[0] = m_lastOutput[0];
+				m_anchor[1] = m_lastOutput[1];
+				m_fadeGain = 0.f;
+				m_inGap = false;
 			}
-			else
-				m_fadeGain = 1.0f;
 			left *= volume;
 			right *= volume;
-			m_lastOutput[0] = left;
-			m_lastOutput[1] = right;
-			left *= m_fadeGain;
-			right *= m_fadeGain;
+			if (m_fadeGain < 1.f)
+			{
+				m_fadeGain = (std::min)(1.f, m_fadeGain + fadeStep);
+				left = m_anchor[0] + (left - m_anchor[0]) * m_fadeGain;
+				right = m_anchor[1] + (right - m_anchor[1]) * m_fadeGain;
+			}
 		}
+		m_lastOutput[0] = left;
+		m_lastOutput[1] = right;
 
 		BYTE* frameData = output + (size_t)frame * format->nBlockAlign;
 		if (channels == 1)
 		{
 			WriteSample(frameData, (left + right) * 0.5f, isFloat,
 				containerBitsPerSample, validBitsPerSample,
-				m_ditherState, m_clippedSamples, m_nonFiniteSamples);
+				m_ditherState);
 		}
 		else
 		{
 			WriteSample(frameData, left, isFloat, containerBitsPerSample, validBitsPerSample,
-				m_ditherState, m_clippedSamples, m_nonFiniteSamples);
+				m_ditherState);
 			WriteSample(frameData + bytesPerSample, right, isFloat, containerBitsPerSample, validBitsPerSample,
-				m_ditherState, m_clippedSamples, m_nonFiniteSamples);
+				m_ditherState);
 		}
 	}
 	m_ring.EndRead();
 }
 
+void WasapiStreamOutput::Stats::Segment::Observe(uint32_t frames, uint32_t rate)
+{
+	minimum = (std::min)(minimum, frames);
+	maximum = (std::max)(maximum, frames);
+	sum += frames;
+	++blocks;
+	++bins[(size_t)(std::min<uint64_t>)(bins.size() - 1, (uint64_t(frames) * 10000 + rate / 2) / rate)];
+}
+
+double WasapiStreamOutput::Stats::Segment::Percentile(unsigned percent) const
+{
+	uint64_t count = 0;
+	for (size_t i = 0; i < bins.size(); ++i)
+		if ((count += bins[i]) * 100 >= blocks * percent) return i / 10.0;
+	return 0;
+}
+
+void WasapiStreamOutput::Discard(uint32_t frames)
+{
+	const auto count = m_ring.DiscardFrames(frames);
+	if (m_stats) m_stats->discarded += count;
+}
+
 void WasapiStreamOutput::WorkerThread()
 {
+	DWORD delay = 250;
 	do
 	{
+		const auto start = GetTickCount();
 		RunEndpoint();
-		if (!m_autoReconnect || WaitForSingleObject(m_stopEvent, 1500) != WAIT_TIMEOUT)
+		if (!m_autoReconnect || WaitForSingleObject(m_stopEvent, delay) != WAIT_TIMEOUT)
 			break;
-		m_ring.DiscardFrames(m_ring.GetAvailableFrames());
+		delay = GetTickCount() - start > 10000 ? 250 : (std::min<DWORD>)(4000, delay * 2);
+		if (m_stats) ++m_stats->retries;
+		Discard(m_ring.GetAvailableFrames());
+		m_inGap = false;
 	} while (true);
 
-	if (m_statistics)
+	if (!m_stats) return;
+	const double ms = 1000.0 / m_sourceSampleRate;
+	for (const auto* s : { &m_stats->startup, &m_stats->play })
 	{
-		const double ms = 1000.0 / m_sourceSampleRate;
-		rslog::info_ts() << std::dec << m_logLabel << ": target " << (m_queue.period + m_queue.reserve) * ms
-			<< " ms, min/avg reserve " << (m_blocks ? m_minReserve * ms : 0) << "/"
-			<< (m_blocks ? m_sumReserve * ms / m_blocks : 0) << " ms, drift " << m_clock.correction * 1e6
-			<< " ppm, underrun events/frames " << m_gaps << "/" << m_underrunFrames
-			<< ", dropped " << m_ring.GetDroppedFrames() << ", discarded " << m_recoveredFrames
-			<< ", clipped " << m_clippedSamples << ", invalid " << m_nonFiniteSamples << std::endl;
+		if (!s->blocks) continue;
+		rslog::info_ts() << std::dec << m_logLabel << (s == &m_stats->startup ? " startup" : " playback")
+			<< ": reserve min/avg/max " << s->minimum * ms << "/" << s->sum * ms / s->blocks
+			<< "/" << s->maximum * ms << " ms, p95/p99 (cap 50 ms) " << s->Percentile(95)
+			<< "/" << s->Percentile(99) << " ms, underrun events/frames " << s->gaps << "/" << s->missing << std::endl;
 	}
+	rslog::info_ts() << std::dec << m_logLabel << ": target " << (m_queue.period + m_queue.reserve) * ms
+		<< " ms, correction " << m_clock.correction * 1e6 << " ppm, dropped " << m_ring.GetDroppedFrames()
+		<< ", discarded " << m_stats->discarded << ", retries " << m_stats->retries << std::endl;
 }
 
 void WasapiStreamOutput::RunEndpoint()
@@ -639,6 +637,7 @@ void WasapiStreamOutput::RunEndpoint()
 		rslog::info_ts() << m_logLabel << ": MMCSS registration unavailable; continuing with normal thread scheduling" << std::endl;
 	}
 
+	DefaultWatcher* watcher = nullptr;
 	IMMDeviceEnumerator* enumerator = nullptr;
 	IMMDevice* device = nullptr;
 	IAudioClient* audioClient = nullptr;
@@ -657,7 +656,18 @@ void WasapiStreamOutput::RunEndpoint()
 	HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
 		__uuidof(IMMDeviceEnumerator), (void**)&enumerator);
 	if (SUCCEEDED(hr) && enumerator)
+	{
+		if (m_autoReconnect && (m_deviceName.empty() || _stricmp(m_deviceName.c_str(), "default") == 0))
+		{
+			watcher = new (std::nothrow) DefaultWatcher();
+			if (watcher && (!watcher->changed || FAILED(enumerator->RegisterEndpointNotificationCallback(watcher))))
+			{
+				watcher->Release();
+				watcher = nullptr;
+			}
+		}
 		device = FindRenderDevice(enumerator, m_deviceName, m_logLabel);
+	}
 	if (!device)
 		goto cleanup;
 
@@ -676,11 +686,8 @@ void WasapiStreamOutput::RunEndpoint()
 	}
 
 	{
-		bool isFloat = false;
-		WORD containerBits = 0;
-		WORD validBits = 0;
-		if (!GetFormatProperties(mixFormat, isFloat, containerBits, validBits) ||
-			mixFormat->nBlockAlign < mixFormat->nChannels * (containerBits / 8))
+		if (!GetFormatProperties(mixFormat, m_float, m_bits, m_validBits) ||
+			mixFormat->nBlockAlign < mixFormat->nChannels * (m_bits / 8))
 		{
 			rslog::error_ts() << m_logLabel << ": endpoint mix format is not supported by the stream renderer" << std::endl;
 			goto cleanup;
@@ -764,7 +771,9 @@ void WasapiStreamOutput::RunEndpoint()
 			rslog::error_ts() << m_logLabel << ": failed to reactivate IAudioClient for fallback (0x" << std::hex << hr << ")" << std::endl;
 			goto cleanup;
 		}
-		selectedPeriodFrames = 0;
+		REFERENCE_TIME period = 0;
+		selectedPeriodFrames = SUCCEEDED(audioClient->GetDevicePeriod(&period, nullptr)) && period > 0 && period < 10000000
+			? (UINT32)((period * mixFormat->nSamplesPerSec + 5000000) / 10000000) : 0;
 		hr = audioClient->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
 			0, 0, mixFormat, nullptr);
 		if (FAILED(hr))
@@ -815,16 +824,15 @@ void WasapiStreamOutput::RunEndpoint()
 			<< 1000.0 * (m_queue.period + (m_adaptiveLatency ? m_queue.floor : m_queue.reserve)) / m_sourceSampleRate
 			<< ".." << 1000.0 * (m_queue.period + m_queue.ceiling) / m_sourceSampleRate << " ms" << std::endl;
 		const auto startupQueueFrames = (std::min)(capacity, toSource(bufferFrames) + m_queue.reserve);
-		const DWORD waitStart = GetTickCount();
-		const DWORD prebufferTimeout = (std::max<DWORD>)(500, m_bufferMilliseconds + 250);
-		while (m_ring.GetAvailableFrames() < startupQueueFrames && GetTickCount() - waitStart < prebufferTimeout)
+		HANDLE events[] = { m_stopEvent, m_ready };
+		ResetEvent(m_ready);
+		m_prime.store(startupQueueFrames, std::memory_order_release);
+		if (m_ring.GetAvailableFrames() < startupQueueFrames)
 		{
-			const DWORD stopResult = WaitForSingleObject(m_stopEvent, 1);
-			if (stopResult == WAIT_OBJECT_0)
-				goto cleanup;
-			if (stopResult == WAIT_FAILED)
-				break;
+			const DWORD result = WaitForMultipleObjects(2, events, FALSE, (std::max<DWORD>)(500, m_bufferMilliseconds + 250));
+			if (result == WAIT_OBJECT_0 || result == WAIT_FAILED) goto cleanup;
 		}
+		m_prime.store(0);
 	}
 
 	// Fill the initial WASAPI buffer before Start. This avoids an initial silent
@@ -839,8 +847,8 @@ void WasapiStreamOutput::RunEndpoint()
 		}
 		const auto queued = m_ring.GetAvailableFrames();
 		const uint32_t startup = (uint32_t)std::ceil(bufferFrames * m_nominalResampleStep) + m_queue.reserve;
-		if (queued > startup + m_queue.margin)
-			m_recoveredFrames += m_ring.DiscardFrames(queued - startup);
+		if (queued > startup)
+			Discard(queued - startup);
 		// Prime the endpoint at the nominal rate. Do not feed the startup queue
 		// transient into the drift controller before steady-state playback.
 		RenderFrames(initialData, bufferFrames, mixFormat);
@@ -863,10 +871,11 @@ void WasapiStreamOutput::RunEndpoint()
 		<< " Hz, " << mixFormat->nChannels << " channels" << std::endl;
 
 	{
-		HANDLE waitHandles[2] = { m_stopEvent, audioEvent };
+		HANDLE waitHandles[] = { m_stopEvent, audioEvent, watcher ? watcher->changed : nullptr };
 		while (true)
 		{
-			const DWORD waitResult = WaitForMultipleObjects(2, waitHandles, FALSE, 2000);
+			const DWORD waitResult = WaitForMultipleObjects(watcher ? 3 : 2, waitHandles, FALSE, 2000);
+			if (waitResult == WAIT_OBJECT_0 + 2) break;
 			if (waitResult == WAIT_OBJECT_0)
 				break;
 			if (waitResult == WAIT_TIMEOUT)
@@ -891,11 +900,13 @@ void WasapiStreamOutput::RunEndpoint()
 			if (paddingFrames >= bufferFrames) continue;
 			const UINT32 availableFrames = bufferFrames - paddingFrames;
 			const auto demand = (uint32_t)std::ceil(availableFrames * m_nominalResampleStep);
-			const auto excess = m_queue.Excess(m_ring.GetAvailableFrames(), demand);
+			const auto ready = m_ring.GetAvailableFrames();
+			m_low = ready + HeldFrames() <= demand + PolyphaseResampler::TapCount / 2;
+			const auto excess = m_queue.Excess(ready, demand);
 			if (excess)
 			{
-				m_recoveredFrames += m_ring.DiscardFrames(excess);
-				ResetResampler();
+				Discard(excess);
+				ResetResampler(true);
 			}
 
 			BYTE* outputData = nullptr;
@@ -919,6 +930,7 @@ void WasapiStreamOutput::RunEndpoint()
 	}
 
 cleanup:
+	m_prime.store(0);
 	if (audioClient)
 		audioClient->Stop();
 	if (renderClient)
@@ -933,6 +945,11 @@ cleanup:
 		audioClient->Release();
 	if (device)
 		device->Release();
+	if (watcher)
+	{
+		enumerator->UnregisterEndpointNotificationCallback(watcher);
+		watcher->Release();
+	}
 	if (enumerator)
 		enumerator->Release();
 	if (mmcssHandle)

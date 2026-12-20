@@ -27,7 +27,7 @@ public:
 	IAsioDriver* GetDriver() { return m_Driver; }
 	const bool GetIsAsio4All() const { return m_AsioDllIsAsio4all; }
 
-	const std::string GetAsioDllPath() const { return m_AsioDllPath; }
+	const std::string& GetAsioDllPath() const { return m_AsioDllPath; }
 
 	enum ResamplingMode
 	{
@@ -53,7 +53,6 @@ public:
 	void RemoveBufferSwitchListener(IAsioBufferSwitchListener* listener);
 
 	bool IsWaveFormatSupported(const WAVEFORMATEX& format, bool output, unsigned firstAsioChannel, unsigned numAsioChannels) const;
-	bool CheckSampleTypeAcrossChannels(ASIOSampleType& outType, bool output, unsigned firstAsioChannel, unsigned numAsioChannels) const;
 
 	UINT32 GetBufferNumFrames() const;
 	bool GetLatencyTime(REFERENCE_TIME& in, REFERENCE_TIME& out);
@@ -79,7 +78,8 @@ private:
 	std::atomic<uint64_t> m_DroppedBufferSwitches{ 0 };
 	std::mutex m_StartStopMutex;
 	bool m_PostOutputReady = false;
-	bool m_IsSetup = false;
+	std::atomic<bool> m_IsSetup{false}, m_rateChanged{false};
+	bool m_debug = false;
 	WAVEFORMATEXTENSIBLE m_CurrentWaveFormat;
 
 	TrampolineToMethod<decltype(ASIOCallbacks::bufferSwitch)> m_Trampoline_bufferSwitch;
@@ -96,9 +96,10 @@ private:
 	std::mutex m_AsioMutex;
 	std::optional<ASIOSampleRate> m_SampleRateRestore;
 	ResamplingMode m_ResamplingMode = ResamplingMode_Auto;
-	DWORD m_AsioSampleRate = 0;
+	std::atomic<DWORD> m_AsioSampleRate{0};
 
-	std::unique_ptr<std::thread> m_AsioEventsThread;
+	struct CallbackTiming { uint64_t count = 0, ticks = 0, longest = 0; };
+	CallbackTiming m_timing;
 
 	std::string m_DriverName;
 	std::string m_AsioDllPath;

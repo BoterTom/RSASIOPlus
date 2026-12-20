@@ -13,7 +13,6 @@ public:
 	virtual HRESULT STDMETHODCALLTYPE ReleaseBuffer(UINT32 NumFramesWritten, DWORD dwFlags) override;
 
 private:
-	bool m_WaitingForBufferRelease = false;
 
 	std::mutex m_mutex;
 };

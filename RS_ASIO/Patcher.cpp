@@ -243,7 +243,7 @@ bool Patch_VerifyAndReplaceAtRva(uintptr_t rva, const BYTE* expected, const BYTE
 
 void Patch_GameSampleRate(const uintptr_t (&sites)[9], uintptr_t cabinetSiteRva)
 {
-	if (GetGameSampleRate() != 44100)
+	if (!Wants44100())
 	{
 		rslog::info_ts() << "GameSampleRate: SKIPPED (engine keeps 48000 Hz)" << std::endl;
 		InstallCabinetIRProbe(cabinetSiteRva);
@@ -282,11 +282,17 @@ void Patch_GameSampleRate(const uintptr_t (&sites)[9], uintptr_t cabinetSiteRva)
 		const size_t type = (i < 3) ? i : 1;
 		if (!Patch_VerifyAndReplaceAtRva(sites[i], expected[type], replacement[type], sizes[type], descriptions[i]))
 		{
-			if (i != 0)
-				rslog::error_ts() << "GameSampleRate: FAILED (partially applied: " << std::dec << i << " of 9 sites written)" << std::endl;
+			while (i)
+			{
+				--i;
+				const size_t prior = i < 3 ? i : 1;
+				if (!Patch_VerifyAndReplaceAtRva(sites[i], replacement[prior], expected[prior], sizes[prior], descriptions[i]))
+					rslog::error_ts() << "GameSampleRate: rollback failed at site " << i << std::endl;
+			}
 			return;
 		}
 	}
+	Confirm44100();
 	rslog::info_ts() << "GameSampleRate: PATCHED 9 sites (48000 -> 44100 Hz)" << std::endl;
 	InstallCabinetIRProbe(cabinetSiteRva);
 }

@@ -20,7 +20,7 @@ BOOL APIENTRY DllMain( HMODULE hModule,
 		DisableThreadLibraryCalls(hModule);
 
 		rslog::InitLog();
-		rslog::info_ts() << " - Wrapper DLL loaded (v" RS_ASIO_VERSION_STRING ", RSIO+ 1.02)" << std::endl;
+		rslog::info_ts() << " - Wrapper DLL loaded (v" RS_ASIO_VERSION_STRING ", " RSASIO_PLUS_LABEL ")" << std::endl;
 		InitPatcher();
 		PatchOriginalCode();
 		break;
@@ -46,7 +46,7 @@ const char* __cdecl RSASIO_GetVersion()
 
 HRESULT STDAPICALLTYPE Patched_CoCreateInstance(REFCLSID rclsid, IUnknown *pUnkOuter, DWORD dwClsContext, REFIID riid, void **ppOut)
 {
-	rslog::info_ts() << "Patched_CoCreateInstance called: " << riid << std::endl;
+	RS_DEBUG_LOG << "Patched_CoCreateInstance called: " << riid << std::endl;
 
 	if (!ppOut)
 		return E_POINTER;
@@ -56,6 +56,11 @@ HRESULT STDAPICALLTYPE Patched_CoCreateInstance(REFCLSID rclsid, IUnknown *pUnkO
 		RSAggregatorDeviceEnum* aggregatorEnum = new RSAggregatorDeviceEnum();
 		SetupDeviceEnumerator(*aggregatorEnum);
 
+		if (!rslog::DebugEnabled())
+		{
+			*ppOut = static_cast<IMMDeviceEnumerator*>(aggregatorEnum);
+			return S_OK;
+		}
 		DebugDeviceEnum* newEnum = new DebugDeviceEnum(aggregatorEnum);
 		aggregatorEnum->Release();
 

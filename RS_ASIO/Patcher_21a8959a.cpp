@@ -62,7 +62,7 @@ static bool Patch_ReplaceAssembly(LPVOID location, LPVOID newAssembly, UINT leng
 
 void PatchOriginalCode_21a8959a()
 {
-	if (GetGameSampleRate() == 44100)
+	if (Wants44100())
 		rslog::info_ts() << "GameSampleRate: SKIPPED (not supported for this game version)" << std::endl;
 	else
 		rslog::info_ts() << "GameSampleRate: SKIPPED (engine keeps 48000 Hz)" << std::endl;

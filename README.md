@@ -1,7 +1,7 @@
 ![RSASIO+ for Rocksmith 2014 Remastered. ASIO monitoring and Windows streaming.](docs/rsasio-plus.svg)
 
 <p align="center">
-  <a href="https://github.com/BoterTom/RSASIOPlus/releases/download/v1.02/RSASIO-Plus-1.02-x86.zip"><strong>Download v1.02 for Windows (x86)</strong></a>
+  <a href="https://github.com/BoterTom/RSASIOPlus/releases/download/v1.1/RSASIO-Plus-1.1-x86.zip"><strong>Download v1.1 for Windows (x86)</strong></a>
   &nbsp; &middot; &nbsp; <a href="#quick-start">Quick start</a>
   &nbsp; &middot; &nbsp; <a href="#comparison-with-rs-asio">Compare editions</a>
   &nbsp; &middot; &nbsp; <a href="#measurements">Measurements</a>
@@ -20,15 +20,17 @@ This is an independent fork of [Micael Dias's RS ASIO](https://github.com/mdias/
 | Listen on separate USB headphones | Windows playback device | `Enable=1` and `Device=default` if those headphones are the default |
 | Record with OBS or share in Discord | Interface headphones | `Enable=1` and `Device=` set to the playback side of a virtual cable |
 
+**New in [1.1](CHANGELOG.md)** · AVX2 acceleration, game-rate Windows streaming, improved adaptive buffering and smoother recovery after audio gaps.
+
 ## Quick start
 
-**Already using RS ASIO?** Close the game, back up your current files and replace both DLLs from the [release ZIP](https://github.com/BoterTom/RSASIOPlus/releases/tag/v1.02). Keep your working driver and channel settings. Copy the [stream section](RS_ASIO/RS_ASIO_STREAM_OUTPUT.ini.example) into your INI once, then jump to [Choose your output](#3-choose-your-output).
+**Already using RS ASIO?** Close the game, back up your current files and replace both DLLs from the [release ZIP](https://github.com/BoterTom/RSASIOPlus/releases/tag/v1.1). Keep your working driver and channel settings. Copy the [stream section](RS_ASIO/RS_ASIO_STREAM_OUTPUT.ini.example) into your INI once, then jump to [Choose your output](#3-choose-your-output).
 
 ### 1. Install the three files
 
 1. Use the Steam edition of Rocksmith 2014 Remastered on Windows. Install the **32-bit ASIO driver** for your interface, even on 64-bit Windows. Start at 48 kHz if your interface supports it.
 2. In Steam, right-click the game and choose **Manage > Browse local files**. Close the game and back up any existing files with the names listed below.
-3. Download **[RSASIO-Plus-1.02-x86.zip](https://github.com/BoterTom/RSASIOPlus/releases/download/v1.02/RSASIO-Plus-1.02-x86.zip)** from the release assets. Extract the three files directly beside `Rocksmith2014.exe`.
+3. Download **[RSASIO-Plus-1.1-x86.zip](https://github.com/BoterTom/RSASIOPlus/releases/download/v1.1/RSASIO-Plus-1.1-x86.zip)** from the release assets. Extract the three files directly beside `Rocksmith2014.exe`.
 
 | File | Purpose |
 | --- | --- |
@@ -80,7 +82,7 @@ Statistics=1
 AutoReconnect=1
 ```
 
-- **Headphones:** use `default` or a unique part of the Windows playback device name. The first matching device wins.
+- **Headphones:** use `default` or a unique part of the Windows playback device name. Exact names take priority over partial matches. An endpoint ID also works.
 - **OBS or Discord:** set `Device` to the cable's playback endpoint, for example `CABLE output`. In OBS add an **Audio Input Capture** source and choose the recording endpoint, for example `CABLE Output`. In Discord choose that recording endpoint as the input or stream the game. A virtual cable must already be installed for this route. Virtual cable or default headphones will be picked up by discord screenshare.
 - **Check the result:** look for `WASAPI output started` in the log. If you hear an echo, turn off duplicate monitoring in your recording software. For timing-sensitive playing, listen directly through the ASIO interface.
 
@@ -91,15 +93,14 @@ AutoReconnect=1
 
 The baseline is [mdias/rs_asio at 3538497](https://github.com/mdias/rs_asio/commit/3538497e6c193ebabdb31bee17766dd6e371e02a). Both editions support ASIO input and output, driver/host/custom block sizes and optional 44.1 kHz operation.
 
-| Capability | Original RS ASIO | RSASIO+ 1.02 |
+| Capability | Original RS ASIO | RSASIO+ 1.1 |
 | --- | --- | --- |
 | Monitor through ASIO while recording | [External routing or hardware loopback](https://github.com/mdias/rs_asio/blob/3538497e6c193ebabdb31bee17766dd6e371e02a/docs/streaming/README.md) | Built-in copy to one Windows playback endpoint |
 | Separate USB headphones | Select Windows output or route externally | Keep ASIO active and choose the headphones by name |
 | Buffer control for the extra output | No built-in Windows mirror | Automatic sizing, manual ceiling or fixed target |
 | Independent device clocks | Handled by the external routing setup | Queue feedback and a 129-tap stereo resampler |
-| Windows stream recovery | Depends on external routing | Optional reconnection every 1.5 seconds |
+| Windows stream recovery | Depends on external routing | Follows the default device and retries after 250 ms to 4 s |
 | Diagnostics | Driver enumeration and setup logs | Driver list, optional debug trace and session statistics |
-| and other fixes including the exit stall |
 
 ### Other changes in this fork
 
@@ -110,19 +111,16 @@ The baseline is [mdias/rs_asio at 3538497](https://github.com/mdias/rs_asio/comm
 
 ## Measurements
 
-The original project has no equivalent built-in Windows mirror to benchmark. The following measurements**RSASIO+ build 1.0.2** on one setup with a 48 kHz source, 64-frame ASIO blocks and a 10 ms WASAPI period.
+### FIR Processing Benchmark
 
-| Metric                                      | Value       |
-|---------------------------------------------|-------------|
-| Windows stream metric                       | 1.02        |
-| Stream duration                             | 16 min 28 s |
-| Starting queue target                       | 12.65 ms    |
-| Final queue target                          | 12.15 ms    |
-| Mean software reserve after rendering       | 2.19 ms     |
-| Underrun events / affected frames           | 3 / 273     |
-| Frames dropped / discarded                  | 0 / 0       |
+| 129-tap stereo FIR | Time per stereo frame |
+| --- | ---: |
+| SSE2 | 115.8 ns |
+| AVX2 | 64.1 ns |
 
+**44.6% less processing time · 1.81× throughput** on the test system. Both paths produced identical output for the tested samples.
 
+The benchmark used the best of five runs of 200,000 stereo frames per path in an optimized Windows x86 build. It measures filter processing only. End-to-end latency and total game CPU usage depend on the rest of the audio path.
 
 ## Tuning and troubleshooting
 
@@ -132,7 +130,7 @@ The original project has no equivalent built-in Windows mirror to benchmark. The
 | Game audio works but the stream is silent | Check `[Asio.Output]`, `Enable=1` under `[Stream.Output]`, and the Windows device name. Try a different endpoint if ASIO holds the same device exclusively. |
 | Only the Windows stream crackles | Try `AdaptiveLatency=0` and `BufferMilliseconds=18` as a fixed starting point. Increase gradually if the log still reports underruns. |
 | The ASIO output also crackles | Raise the block size one step in the ASIO driver panel. Keep `BufferSizeMode=driver` while testing. |
-| Unsure which build loaded | The 1.02 DLL logs `RSIO+ 1.02`, its original build label. The upstream compatibility version is `0.7.5`. |
+| Unsure which build loaded | The startup log shows `RSASIO+ 1.1`. The upstream compatibility version is `0.7.5`. |
 
 <details>
 <summary><strong>How automatic buffering responds to interruptions</strong></summary>
@@ -141,7 +139,7 @@ With `BufferMilliseconds=0`, the starting target depends on the endpoint period,
 
 During the first 45 seconds, the target can decrease after three stable seconds. After a later interruption, it waits 12 stable seconds and then steps down every five seconds. The actual queue follows gradually. Each new stream starts with a fresh calculation.
 
-Set `Statistics=1` and `EnableLogging=1`, then close the game to see the final target, minimum and average reserve, clock correction, underruns and dropped frames. [Detailed stream settings](RS_ASIO/RS_ASIO_STREAM_OUTPUT.md)
+Set `EnableLogging=1` and `EnableDebug=1` under `[Config]`, plus `Statistics=1` under `[Stream.Output]`, then close the game to see the final target, minimum and average reserve, clock correction, underruns and dropped frames. [Detailed stream settings](RS_ASIO/RS_ASIO_STREAM_OUTPUT.md)
 
 </details>
 

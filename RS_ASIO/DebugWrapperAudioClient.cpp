@@ -202,6 +202,8 @@ HRESULT STDMETHODCALLTYPE DebugWrapperAudioClient<TBase>::SetEventHandle(HANDLE 
 template<typename TBase>
 HRESULT STDMETHODCALLTYPE DebugWrapperAudioClient<TBase>::GetService(REFIID riid, void **ppv)
 {
+	if (!ppv) return E_POINTER;
+	*ppv = nullptr;
 	RS_DEBUG_LOG << this->GetDeviceId() << " " << __FUNCTION__ << " - riid: " << riid << std::endl;
 
 	if (riid == __uuidof(IAudioCaptureClient))

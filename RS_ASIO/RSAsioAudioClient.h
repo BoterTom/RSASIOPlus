@@ -9,6 +9,7 @@ class RSAsioDevice;
 class RSAsioAudioRenderClient;
 class RSAsioAudioCaptureClient;
 class WasapiStreamOutput;
+class RateBridge;
 
 class RSAsioAudioClient : public ComBaseUnknown<IAudioClient3>, protected IAsioBufferSwitchListener
 {
@@ -82,24 +83,22 @@ private:
 	DWORD m_backBufferFrames = 0;
 	bool m_BuffersWereSwapped = false;
 
-	bool m_ResamplingEnabled = false;
 	DWORD m_AsioSampleRate = 0;
-	double m_ResamplePhase = 0.0;
-	DWORD m_OutputFifoFrames = 0;
+	std::unique_ptr<RateBridge> m_bridge;
+	float m_previousGain = -1;
 	bool m_PendingRenderNotify = false;
-	std::vector<std::array<float, 4>> m_ResampleHistory;
-	std::vector<float> m_ResampleInputBuffer;
-	std::vector<float> m_ResampleOutputBuffer;
+	bool m_debug = false;
+	WORD m_validBits = 0;
+	struct Route { ASIOBufferInfo* buffer; ASIOSampleType type; WORD bytes; int mix; };
+	std::vector<Route> m_routes;
+	std::vector<float> m_mix, m_converted;
 
 	std::atomic<uint64_t> m_skippedBufferSwitches{ 0 };
 
 	std::mutex m_bufferMutex;
 	std::mutex m_controlMutex;
-	DWORD m_bufferNumFrames;
+	DWORD m_bufferNumFrames = 0;
 
-	// for output: for each asio output, which wasapi channel data to copy from
-	// for input: for each wasapi channel, which asio channel to read from
-	std::vector<int> m_ChannelMap;
 
 	// this is used for ... hacks
 	MyUnknown* m_MyUnknown = nullptr;

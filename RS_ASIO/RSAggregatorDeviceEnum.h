@@ -26,14 +26,11 @@ protected:
 			}
 		}
 
-		TrackedEnumerator(const TrackedEnumerator& other)
+		TrackedEnumerator(const TrackedEnumerator&) = delete;
+		TrackedEnumerator& operator=(const TrackedEnumerator&) = delete;
+		TrackedEnumerator(TrackedEnumerator&& other) noexcept
+			: enumerator(other.enumerator), enableOutputs(other.enableOutputs), enableInputs(other.enableInputs)
 		{
-			*this = other;
-		}
-
-		TrackedEnumerator(TrackedEnumerator&& other)
-		{
-			*this = other;
 			other.enumerator = nullptr;
 		}
 
@@ -43,18 +40,6 @@ protected:
 			{
 				enumerator->Release();
 			}
-		}
-
-		TrackedEnumerator& operator=(const TrackedEnumerator& other)
-		{
-			enumerator = other.enumerator;
-			enableOutputs = other.enableOutputs;
-			enableInputs = other.enableInputs;
-			if (enumerator)
-			{
-				enumerator->AddRef();
-			}
-			return *this;
 		}
 
 		IMMDeviceEnumerator* enumerator = nullptr;

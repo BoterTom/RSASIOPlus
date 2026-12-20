@@ -78,44 +78,30 @@ HRESULT STDMETHODCALLTYPE RSAsioDevicePropertyStore::GetValue(REFPROPERTYKEY key
 	{
 		if (key == PKEY_AudioEngine_DeviceFormat)
 		{
-			IAsioDriver* asioDriver = asioHost.GetDriver();
+			const DWORD reportedSampleRate = GetGameSampleRate();
+			WAVEFORMATEXTENSIBLE* wfe = (WAVEFORMATEXTENSIBLE*)CoTaskMemAlloc(sizeof(WAVEFORMATEXTENSIBLE));
+			if (!wfe)
+				return E_OUTOFMEMORY;
+			memset(wfe, 0, sizeof(*wfe));
+			wfe->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+			wfe->Format.nChannels = m_AsioDevice.GetNumWasapiChannels();
+			wfe->Format.wBitsPerSample = 32;
+			wfe->Format.nSamplesPerSec = reportedSampleRate;
+			wfe->Format.nBlockAlign = wfe->Format.nChannels * (wfe->Format.wBitsPerSample / 8);
+			wfe->Format.nAvgBytesPerSec = wfe->Format.nBlockAlign * wfe->Format.nSamplesPerSec;
+			wfe->Format.cbSize = 22;
+			wfe->SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+			wfe->Samples.wValidBitsPerSample = 24;
+			wfe->dwChannelMask = 0;
 
-			long numInputChannels = 0;
-			long numOutputChannels = 0;
-			ASIOSampleRate sampleRate = 0.0;
-
-			if (asioDriver->getChannels(&numInputChannels, &numOutputChannels) == ASE_OK
-				&& asioDriver->getSampleRate(&sampleRate) == ASE_OK)
+			for (WORD i = 0; i < wfe->Format.nChannels; ++i)
 			{
-				DWORD reportedSampleRate = (DWORD)std::lround(sampleRate);
-				const DWORD targetGameRate = GetGameSampleRate();
-				if (asioHost.GetResamplingMode() != AsioSharedHost::ResamplingMode_Disabled && reportedSampleRate != targetGameRate)
-					reportedSampleRate = targetGameRate;
-
-				WAVEFORMATEXTENSIBLE* wfe = (WAVEFORMATEXTENSIBLE*)CoTaskMemAlloc(sizeof(WAVEFORMATEXTENSIBLE));
-				if (!wfe)
-					return E_OUTOFMEMORY;
-				memset(wfe, 0, sizeof(*wfe));
-				wfe->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-				wfe->Format.nChannels = m_AsioDevice.GetNumWasapiChannels();
-				wfe->Format.wBitsPerSample = 32;
-				wfe->Format.nSamplesPerSec = reportedSampleRate;
-				wfe->Format.nBlockAlign = wfe->Format.nChannels * (wfe->Format.wBitsPerSample / 8);
-				wfe->Format.nAvgBytesPerSec = wfe->Format.nBlockAlign * wfe->Format.nSamplesPerSec;
-				wfe->Format.cbSize = 22;
-				wfe->SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
-				wfe->Samples.wValidBitsPerSample = 24;
-				wfe->dwChannelMask = 0;
-
-				for (WORD i = 0; i < wfe->Format.nChannels; ++i)
-				{
-					wfe->dwChannelMask = (wfe->dwChannelMask << 1) | 1;
-				}
-				
-				pv->vt = VT_BLOB;
-				pv->blob.pBlobData = (BYTE*)wfe;
-				pv->blob.cbSize = sizeof(*wfe);
+				wfe->dwChannelMask = (wfe->dwChannelMask << 1) | 1;
 			}
+
+			pv->vt = VT_BLOB;
+			pv->blob.pBlobData = (BYTE*)wfe;
+			pv->blob.cbSize = sizeof(*wfe);
 		}
 		else if (key == PKEY_Device_FriendlyName)
 		{

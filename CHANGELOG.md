@@ -1,5 +1,70 @@
 # Changelog
 
+## RSASIO+ 1.1
+
+### Highlights
+
+- **Faster FIR processing.** Automatic AVX2 selection reduced processing time by **44.6%** in the stereo filter benchmark. SSE2 remains available on older systems.
+- **Cleaner sample-rate conversion.** A 129-tap filter now handles differences between Rocksmith and the ASIO interface. The Windows stream takes its audio directly from the game-rate mix, avoiding a second conversion through the interface rate.
+- **Adaptive Windows buffering.** The stream can react to repeated near-empty buffers before audio cuts out. Short fades smooth the return to playback after a gap.
+- **More reliable device handling.** The stream can follow changes to the Windows default output. ASIO startup now checks when the driver is ready after a rate change.
+- **Optional diagnostics.** Leave `EnableDebug=0` for normal play. The standard log still lists available ASIO drivers when logging is enabled.
+
+### Detailed changes
+
+#### Audio quality and sample rates
+
+- Replaced cubic interpolation on the ASIO input and output paths with a polyphase FIR filter. Downsampling now filters frequencies above the destination bandwidth to reduce aliasing.
+- Kept direct ASIO playback and capture at matching rates. When conversion is required, the linear-phase filter adds 64 source frames of delay per converted path, about 1.33 ms at 48 kHz.
+- Preserved fractional positions across buffer boundaries. Fixed a case where a 44.1 kHz game stream feeding a 192 kHz interface could request the next buffer one sample too late.
+- Applied software volume changes gradually across a block. Kept the direct integer path at unity gain where conversion is unnecessary.
+- Cleared unused low bits on capture and replaced non-finite floating-point samples with silence during conversion.
+- Corrected the Windows integer output scaling so both polarities use the same gain before rounding and saturation.
+- Kept 48 kHz as the game default. Supported builds report 44.1 kHz only after the rate change succeeds. If a write fails, the patcher attempts to restore earlier changes.
+
+#### ASIO processing and stability
+
+- Cached channel routes, sample formats and buffer pointers during setup. Reused preallocated stereo buffers in the audio callback.
+- Added SIMD processing for stereo 16-bit PCM conversion and constant gain. Isolated AVX2 code in a separate compilation unit and checked both CPU and operating system support.
+- Allowed different supported sample formats on individual ASIO channels. Added checks for invalid channel counts, driver buffer sizes, missing buffers and invalid buffer indices.
+- Replaced the fixed five-second pause after changing sample rate with three consecutive matching readings, subject to a five-second timeout.
+- Corrected render padding and signaled the first writable buffer when playback starts without a prefilled block.
+- Reported the active buffer period after initialization. Capture now returns a frame position and timestamps in 100 ns units.
+- Prevented resets while a client holds a buffer. Kept the parent audio client alive while capture or render services are in use.
+- Fixed a reference leak when moving device enumerators. Released the callback lock before stopping the driver to reduce the risk of a shutdown stall.
+
+#### Windows streaming and recovery
+
+- Replaced startup polling with an event that wakes the worker when enough audio is queued. Trimmed excess startup audio before filling the endpoint.
+- Corrected the reserve calculation to exclude FIR history and pending source-frame advances. Paused clock updates during underruns.
+- After startup, three closely spaced low-buffer events can add about 0.5 ms of reserve. Stable playback allows the reserve to decrease again.
+- Distinguished separate dropouts across consecutive render requests while counting one continuous interruption once.
+- Used the reported Windows device period when falling back to standard shared mode.
+- Added endpoint ID selection and prioritized exact device names over partial matches. With `Device=default` and `AutoReconnect=1`, the stream follows the default Windows output.
+- Added progressive retry delays from 250 ms to 4 seconds and cleared stale audio before reconnecting.
+
+#### Configuration, diagnostics and maintenance
+
+- Skipped debug device wrappers, callback profiling and stream statistics when debugging is disabled. Standalone tests run separately from the game.
+- With `EnableLogging=1` and `EnableDebug=1`, the log reports average and maximum ASIO callback time. Set `Statistics=1` under `[Stream.Output]` to include stream statistics.
+- Separated the first 45 seconds of each Windows endpoint session from subsequent playback. Added reserve percentiles, retry counts and separate dropped and discarded frame totals.
+- Serialized log entries across threads. Added support for UTF-8 BOMs, whitespace around INI keys and non-ASCII configuration paths.
+- Bounded the cabinet impulse-response cache by both size and entry count. Evicted the oldest entries individually when space is needed.
+- Added standalone tests for simultaneous capture and playback, rate conversion, queue recovery, signal conversion and diagnostic settings.
+
+### Performance Measurements
+
+#### FIR Processing Benchmark
+
+| 129-tap stereo FIR | Time per stereo frame |
+| --- | ---: |
+| SSE2 | 115.8 ns |
+| AVX2 | 64.1 ns |
+
+**44.6% less processing time · 1.81× throughput** on the test system. Both paths produced identical output for the tested samples.
+
+The benchmark used the best of five runs of 200,000 stereo frames per path in an optimized Windows x86 build. It measures filter processing only. End-to-end latency and total game CPU usage depend on the rest of the audio path.
+
 ## RSASIO+ 1.02 for Rocksmith 2014 Edition - Remastered
 
 Monitor through ASIO and send the same stereo mix to USB headphones or a Windows playback endpoint. For OBS or Discord, route the stream through a virtual audio cable.

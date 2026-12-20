@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include <limits>
 #include <cmath>
+#include <emmintrin.h>
 
 #include "AudioProcessing.h"
 
@@ -97,7 +98,8 @@ static void AudioCopyConvertF2F(const BYTE* inData, const WORD inStride, BYTE* o
 	for (DWORD i = 0; i < numSamples; ++i)
 	{
 		const auto sample = *(const TInFloatType*)inData;
-		*(TOutFloatType*)outData = (TOutFloatType)sample;
+		const TOutFloatType converted = (TOutFloatType)sample;
+		*(TOutFloatType*)outData = std::isfinite(converted) ? converted : 0;
 		inData += inStride;
 		outData += outStride;
 	}
@@ -113,53 +115,65 @@ bool AudioProcessing::CopyConvertFormat(const BYTE* inData, ASIOSampleType inSam
 		inStride < inSampleSize || outStride < outSampleSize)
 		return false;
 
-	if (inSampleType == outSampleType)
+	if (inSampleType == outSampleType && inSampleType != ASIOSTFloat32LSB && inSampleType != ASIOSTFloat64LSB)
 		return AudioBlit(inData, inStride, outData, outStride, inSampleSize, numFrames);
+	if (inSampleType == outSampleType)
+	{
+		if (inSampleType == ASIOSTFloat32LSB) AudioCopyConvertF2F<float,float>(inData,inStride,outData,outStride,numFrames);
+		else AudioCopyConvertF2F<double,double>(inData,inStride,outData,outStride,numFrames);
+		return true;
+	}
 	const auto convert = GetFuncConvertMatrix()[inSampleType][outSampleType];
 	if (!convert) return false;
 	convert(inData, inStride, outData, outStride, numFrames);
 	return true;
 }
 
-template<unsigned bytes>
-static bool ApplyPcmGain(BYTE* data, DWORD count, double gain)
+void AudioProcessing::ToFloatStereo(const BYTE* src, ASIOSampleType type, WORD channels, DWORD frames, float* dst)
 {
-	constexpr double limit = double(1u << (8 * bytes - 1));
-	for (; count; --count, data += bytes)
-	{
-		const int32_t value = ReadAudioSampleInt<bytes, int32_t>(data) >> (32 - 8 * bytes);
-		const double scaled = std::round(value * gain);
-		const int32_t result = (int32_t)(std::max)(-limit, (std::min)(limit - 1, scaled));
-		memcpy(data, &result, bytes);
-	}
-	return true;
+    const WORD bytes = GetAsioSampleTypeNumBytes(type);
+    if (type == ASIOSTInt16LSB && channels == 2)
+    {
+        const __m128 scale = _mm_set1_ps(1.f / 2147483648.f);
+        for (; frames >= 4; frames -= 4, src += 16, dst += 8)
+        {
+            const auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src));
+            _mm_storeu_ps(dst, _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_setzero_si128(), x)), scale));
+            _mm_storeu_ps(dst+4, _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(_mm_setzero_si128(), x)), scale));
+        }
+    }
+    if (!frames) return;
+    if (channels == 2)
+        CopyConvertFormat(src, type, bytes, frames * 2, (BYTE*)dst, ASIOSTFloat32LSB, sizeof(float));
+    else
+    {
+        CopyConvertFormat(src, type, bytes, frames, (BYTE*)dst, ASIOSTFloat32LSB, 2*sizeof(float));
+        for (DWORD i = 0; i < frames; ++i) dst[2*i+1] = dst[2*i];
+    }
 }
 
-bool AudioProcessing::DoSoftwareVolumeDsp(BYTE* data, ASIOSampleType inSampleType, DWORD numSamples, float fVolumeScalar)
+void AudioProcessing::ScaleStereo(float* data, DWORD frames, float target, float& previous)
 {
-	if (!data || !std::isfinite(fVolumeScalar)) return false;
-	if (fVolumeScalar == 1.0f) return true;
-	if (inSampleType == ASIOSTInt16LSB) return ApplyPcmGain<2>(data, numSamples, fVolumeScalar);
-	if (inSampleType == ASIOSTInt24LSB) return ApplyPcmGain<3>(data, numSamples, fVolumeScalar);
-	if (inSampleType == ASIOSTInt32LSB) return ApplyPcmGain<4>(data, numSamples, fVolumeScalar);
-	if (inSampleType == ASIOSTFloat32LSB)
-	{
-		for (DWORD i = 0; i < numSamples; ++i, data += 4)
-		{
-			(*(float*)data) *= fVolumeScalar;
-		}
-		return true;
-	}
-	else if (inSampleType == ASIOSTFloat64LSB)
-	{
-		const double v = (double)fVolumeScalar;
-		for (DWORD i = 0; i < numSamples; ++i, data += 8)
-		{
-			(*(double*)data) *= v;
-		}
-		return true;
-	}
-	return false;
+    if (!frames) return;
+    if (!std::isfinite(target)) target = 0.f;
+    if (previous >= 0 && previous != target)
+    {
+        const float delta = (target - previous) / frames;
+        for (DWORD i = 0; i < frames; ++i)
+        {
+            const float gain = previous + delta * (i + 1);
+            data[2*i] *= gain;
+            data[2*i+1] *= gain;
+        }
+        previous = target;
+        return;
+    }
+    previous = target;
+    if (target == 1.f) return;
+    const auto gain = _mm_set1_ps(target);
+    for (; frames >= 2; frames -= 2, data += 4)
+        _mm_storeu_ps(data, _mm_mul_ps(_mm_loadu_ps(data), gain));
+    if (frames) { data[0] *= target; data[1] *= target; }
 }
 
 static const TFuncConvertMatrix& GetFuncConvertMatrix()

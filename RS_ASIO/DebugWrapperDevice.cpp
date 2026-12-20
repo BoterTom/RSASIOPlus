@@ -13,8 +13,7 @@ DebugWrapperDevice::DebugWrapperDevice(IMMDevice& realDevice)
 	realDevice.AddRef();
 
 	LPWSTR pStrId = NULL;
-	realDevice.GetId(&pStrId);
-	m_Id = ConvertToWstr(pStrId);
+	if (SUCCEEDED(realDevice.GetId(&pStrId)) && pStrId) m_Id = ConvertToWstr(pStrId);
 	CoTaskMemFree(pStrId);
 }
 
@@ -25,6 +24,8 @@ DebugWrapperDevice::~DebugWrapperDevice()
 
 HRESULT STDMETHODCALLTYPE DebugWrapperDevice::QueryInterface(REFIID riid, void **ppvObject)
 {
+	if (!ppvObject) return E_POINTER;
+	*ppvObject = nullptr;
 	RS_DEBUG_LOG << m_Id << " " << __FUNCTION__ << " - riid: " << riid << std::endl;
 
 	HRESULT hr = m_RealDevice.QueryInterface(riid, ppvObject);
@@ -113,6 +114,8 @@ HRESULT STDMETHODCALLTYPE DebugWrapperDevice::Activate(REFIID iid, DWORD dwClsCt
 
 HRESULT STDMETHODCALLTYPE DebugWrapperDevice::OpenPropertyStore(DWORD stgmAccess, IPropertyStore **ppProperties)
 {
+	if (!ppProperties) return E_POINTER;
+	*ppProperties = nullptr;
 	RS_DEBUG_LOG << m_Id << " " << __FUNCTION__ << " - stgmAccess: " << std::hex << stgmAccess << std::endl;
 
 	IPropertyStore* realPropStore = nullptr;

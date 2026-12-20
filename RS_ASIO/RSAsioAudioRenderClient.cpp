@@ -33,7 +33,6 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioRenderClient::GetBuffer(UINT32 NumFramesReq
 	}
 
 	*ppData = backbuffer;
-	m_WaitingForBufferRelease = true;
 
 	return S_OK;
 }
@@ -55,10 +54,9 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioRenderClient::ReleaseBuffer(UINT32 NumFrame
 	if (NumFramesWritten != expectedNumFrames)
 		return AUDCLNT_E_BUFFER_SIZE_ERROR;
 
-	m_WaitingForBufferRelease = false;
-
 	// move the data we've put in the backbuffer to the frontbuffer for output
 	m_AsioAudioClient.SubmitBuffer((dwFlags & AUDCLNT_BUFFERFLAGS_SILENT) != 0);
+	m_WaitingForBufferRelease = false;
 
 	return S_OK;
 }

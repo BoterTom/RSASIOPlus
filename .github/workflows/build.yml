@@ -1,13 +1,19 @@
-name: Build
+name: Build and test
 on: [push, pull_request]
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: windows-2022
     steps:
-    - name: Checkout current build target
-      uses: actions/checkout@v2
-    - name: Setup MSBuild.exe
-      uses: microsoft/setup-msbuild@v1.0.2
-    - name: Build with MSBuild
-      run: msbuild  '.\RS_ASIO.sln'
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build Release x86
+        run: msbuild RS_ASIO.sln /m /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v143
+      - name: Run audio tests and benchmarks
+        shell: pwsh
+        run: ./tests/Run.ps1
+      - name: Validate release package
+        shell: pwsh
+        run: ./Package.ps1 -Destination bin/verified

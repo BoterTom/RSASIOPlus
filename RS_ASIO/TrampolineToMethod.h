@@ -49,7 +49,8 @@ public:
 			*((void**)&m_Blob[22]) = &redirectorFnPtr;
 
 			DWORD oldProtect = 0;
-			if (!VirtualProtect(m_Blob, m_Size, PAGE_EXECUTE, &oldProtect))
+			if (!VirtualProtect(m_Blob, m_Size, PAGE_EXECUTE, &oldProtect) ||
+                !FlushInstructionCache(GetCurrentProcess(),m_Blob,m_Size))
 			{
 				VirtualFree(m_Blob, 0, MEM_RELEASE);
 				m_Blob = nullptr;

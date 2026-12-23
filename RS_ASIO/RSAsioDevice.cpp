@@ -27,8 +27,8 @@ HRESULT STDMETHODCALLTYPE RSAsioDevice::QueryInterface(REFIID riid, void **ppvOb
 
 	if (riid == __uuidof(IMMEndpoint))
 	{
-		*ppvObject = new RSAsioEndpoint(*this, m_Config.isOutput ? eRender : eCapture);
-		return S_OK;
+		*ppvObject = new(std::nothrow) RSAsioEndpoint(*this, m_Config.isOutput ? eRender : eCapture);
+		return *ppvObject ? S_OK : E_OUTOFMEMORY;
 	}
 
 	return ComBaseUnknown<IMMDevice>::QueryInterface(riid, ppvObject);
@@ -42,12 +42,13 @@ HRESULT STDMETHODCALLTYPE RSAsioDevice::Activate(REFIID iid, DWORD dwClsCtx, PRO
 
 	if (iid == __uuidof(IAudioClient) || iid == __uuidof(IAudioClient2) || iid == __uuidof(IAudioClient3))
 	{
-		*ppInterface = new RSAsioAudioClient(*this);
+		try { *ppInterface = new RSAsioAudioClient(*this); } catch(const std::bad_alloc&) { return E_OUTOFMEMORY; }
 		return S_OK;
 	}
 	else if (iid == __uuidof(IAudioEndpointVolume))
 	{
-		*ppInterface = new RSAsioAudioEndpointVolume(*this);
+		*ppInterface = new(std::nothrow) RSAsioAudioEndpointVolume(*this);
+        if (!*ppInterface) return E_OUTOFMEMORY;
 		return S_OK;
 	}
 
@@ -63,7 +64,8 @@ HRESULT STDMETHODCALLTYPE RSAsioDevice::OpenPropertyStore(DWORD stgmAccess, IPro
 	if (stgmAccess != STGM_READ)
 		return E_FAIL;
 
-	*ppProperties = new RSAsioDevicePropertyStore(*this);
+	*ppProperties = new(std::nothrow) RSAsioDevicePropertyStore(*this);
+    if (!*ppProperties) return E_OUTOFMEMORY;
 
 	return S_OK;
 }
@@ -168,6 +170,12 @@ RSAsioEndpoint::RSAsioEndpoint(RSAsioDevice& asioDevice, EDataFlow dataFlow)
 RSAsioEndpoint::~RSAsioEndpoint()
 {
 	m_AsioDevice.Release();
+}
+
+HRESULT RSAsioEndpoint::QueryInterface(REFIID iid,void** out)
+{
+    if (iid==__uuidof(IMMEndpoint)) return ComBaseUnknown<IMMEndpoint>::QueryInterface(iid,out);
+    return m_AsioDevice.QueryInterface(iid,out);
 }
 
 HRESULT RSAsioEndpoint::GetDataFlow(EDataFlow *pDataFlow)

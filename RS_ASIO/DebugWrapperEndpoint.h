@@ -5,7 +5,7 @@
 class DebugWrapperEndpoint : public ComBaseUnknown<IMMEndpoint>
 {
 public:
-	DebugWrapperEndpoint(IMMEndpoint& realEndpoint, const std::wstring& deviceId);
+	DebugWrapperEndpoint(IMMEndpoint& realEndpoint, const std::wstring& deviceId, IMMDevice& owner);
 	DebugWrapperEndpoint(const DebugWrapperEndpoint&) = delete;
 	DebugWrapperEndpoint(DebugWrapperEndpoint&&) = delete;
 	virtual ~DebugWrapperEndpoint();
@@ -16,5 +16,6 @@ public:
 
 private:
 	IMMEndpoint& m_RealEndpoint;
+    IMMDevice& m_owner;
 	std::wstring m_DeviceId;
 };

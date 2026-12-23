@@ -20,7 +20,7 @@ void RenderAvx2(const float* src, void* left, void* right, float* stream,
     unsigned frames, float gain, bool integer);
 void CaptureAvx2(const void* src, float* dst, unsigned frames, float gain, bool integer);
 void FirAvx2(const float* samples, const float* c0, const float* c1,
-    float mix, float& left, float& right);
+    float mix, unsigned taps, float& left, float& right);
 #else
 #define RS_FIR_DISPATCH 0
 inline bool SupportsAvx2() { return false; }

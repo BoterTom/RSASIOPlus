@@ -1,14 +1,14 @@
-#include "../RS_ASIO/RateBridge.h"
+#include "RateBridge.h"
 #include <chrono>
 #include <cstdio>
-#include <cassert>
+#include "Check.h"
 #include <memory>
 
 static void CompareFir()
 {
     auto simd = std::make_unique<PolyphaseResampler>();
     auto fallback = std::make_unique<PolyphaseResampler>();
-    float input[258];
+    float input[1282]{};
     for (int i=0; i<258; ++i) input[i] = float(std::sin(0.19*i) + std::cos(0.03*i));
     double maxError = 0;
     for (auto ratio : {1.0, 48000./44100., 2.0, 0.5})
@@ -21,7 +21,7 @@ static void CompareFir()
             simd->Process(input, i/16384., l, r);
             fallback->Process(input, i/16384., a, b);
             maxError = std::max({maxError, std::abs(double(l-a)), std::abs(double(r-b))});
-            assert(std::isfinite(l) && std::isfinite(r) && maxError < 1e-6);
+            CHECK(std::isfinite(l) && std::isfinite(r) && maxError < 1e-6);
         }
     }
     auto bench = [&](PolyphaseResampler& f) {
@@ -52,7 +52,7 @@ static void TestRate(uint32_t in, uint32_t out)
     {
         const unsigned frames = 1 + (k * 37) % 119;
         const auto add = bridge->Needed(frames) - bridge->Available();
-        assert(add <= 512);
+        CHECK(add <= 512);
         for (unsigned i=0; i<add; ++i) {
             data[2*i] = float(std::sin(double(totalIn+i) * 997 * 6.283185307179586/in));
             data[2*i+1] = -data[2*i];
@@ -60,25 +60,30 @@ static void TestRate(uint32_t in, uint32_t out)
         totalIn += add;
         bridge->Append(data,add);
         uint32_t consumed;
-        assert(bridge->Produce(result,frames,consumed) == frames);
+        CHECK(bridge->Produce(result,frames,consumed) == frames);
         for(unsigned i=0; i<frames; ++i, ++totalOut) {
-            const double t = double(totalOut)*in/out - 64;
-            assert(result[2*i] == -result[2*i+1]);
+            const double t = double(totalOut)*in/out -
+#ifdef RS_FIR_KAISER
+                bridge->Delay();
+#else
+                64;
+#endif
+            CHECK(result[2*i] == -result[2*i+1]);
             if (t > 128) worst = std::max(worst, std::abs(result[2*i] - std::sin(t*997*6.283185307179586/in)));
         }
-        assert(totalIn - bridge->Available() == uint64_t(totalOut) * in/out);
+        CHECK(totalIn - bridge->Available() == uint64_t(totalOut) * in/out);
     }
     printf("%u -> %u: worst sine error %.9g\n",in,out,worst);
-    assert(worst < 0.0001);
+    CHECK(worst < 0.0001);
     bridge->Reset();
-    assert(!bridge->Available());
+    CHECK(!bridge->Available());
     uint32_t a=0,b=0;
     for (int i=0; i<1600; ++i) {
         unsigned n=1+(i*41)%119, consumed;
         bridge->Append(nullptr,n);
         a+=n;
         b+=bridge->Produce(result,512,consumed);
-        assert(!bridge->Available() && b==(uint64_t(a)*out+in-1)/in);
+        CHECK(!bridge->Available() && b==(uint64_t(a)*out+in-1)/in);
     }
 }
 int main()

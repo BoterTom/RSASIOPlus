@@ -9,14 +9,18 @@
 class RateBridge
 {
 public:
-    RateBridge(uint32_t inRate, uint32_t outRate, uint32_t maxBlock)
-        : m_inRate(inRate), m_outRate(outRate)
+    RateBridge(uint32_t inRate, uint32_t outRate, uint32_t maxBlock, bool mono = false)
+        : m_inRate(inRate), m_outRate(outRate), m_mono(mono)
     {
+        const auto divisor = std::gcd(inRate, outRate);
+        m_inRate /= divisor;
+        m_outRate /= divisor;
+        m_fir.Initialize(double(inRate)/outRate, true, m_outRate, outRate);
         uint32_t capacity = 256;
-        while (capacity < 4 * maxBlock + 2 * PolyphaseResampler::TapCount) capacity *= 2;
+        while (capacity < 4 * maxBlock + 2 * m_fir.Taps()) capacity *= 2;
         m_mask = capacity - 1;
         m_data.resize(4 * capacity);
-        m_fir.Initialize(double(inRate) / outRate);
+
     }
 
     void Reset()
@@ -25,8 +29,8 @@ public:
         std::fill(m_data.begin(), m_data.end(), 0.f);
     }
 
+    unsigned Delay() const { return m_fir.Delay(); }
     uint32_t Available() const { return m_count; }
-    const float* Front() const { return m_data.data() + 2 * m_read; }
     uint32_t Needed(uint32_t outputs) const
     {
         if (!outputs) return 0;
@@ -35,10 +39,10 @@ public:
         return (std::max)(uint32_t(end / m_outRate), uint32_t((end - m_inRate) / m_outRate + 1));
     }
 
-    void Append(const float* src, uint32_t n)
+    bool Append(const float* src, uint32_t n)
     {
         const uint32_t capacity = m_mask + 1;
-        if (n + m_count > capacity - PolyphaseResampler::TapCount) return;
+        if (n > capacity - m_fir.Taps() - m_count) return false;
         uint32_t pos = (m_read + m_count) & m_mask;
         m_count += n;
         while (n)
@@ -52,6 +56,7 @@ public:
             n -= block;
             pos = 0;
         }
+        return true;
     }
 
     uint32_t Produce(float* dst, uint32_t limit, uint32_t& consumed)
@@ -68,8 +73,10 @@ public:
         const double scale = 1.0 / m_outRate;
         while (done < limit && m_count)
         {
-            const uint32_t start = (m_read - uint32_t(PolyphaseResampler::TapCount - 1)) & m_mask;
-            m_fir.Process(m_data.data() + 2 * start, m_phase * scale, dst[0], dst[1]);
+            const uint32_t start = (m_read - uint32_t(m_fir.Taps() - 1)) & m_mask;
+            const float* input = m_data.data() + 2*start;
+            if (m_fir.Fixed()) m_fir.ProcessFixed(input, m_phase, m_mono, dst[0], dst[1]);
+            else m_fir.Process(input, m_phase*scale, dst[0], dst[1]);
             ++done;
             dst += 2;
             m_phase += m_inRate;
@@ -86,6 +93,7 @@ public:
 
 private:
     uint32_t m_inRate, m_outRate, m_mask, m_read = 0, m_count = 0, m_phase = 0;
+    bool m_mono;
     std::vector<float> m_data;
     PolyphaseResampler m_fir;
 };

@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "AudioStrings.h"
 #include "AsioHelpers.h"
 #include "AsioSharedHost.h"
 
@@ -7,85 +8,22 @@ static const TCHAR* ASIO_DESC = TEXT("description");
 static const TCHAR* COM_CLSID = TEXT("clsid");
 static const TCHAR* INPROC_SERVER = TEXT("InprocServer32");
 
-template<size_t bufferSize>
-static bool ReadRegistryStringA(std::string& out, HKEY hKey, const TCHAR* valueName)
+static bool RegistryText(std::wstring& out,HKEY key,const wchar_t* name)
 {
-	alignas(wchar_t) char buffer[bufferSize + sizeof(wchar_t)]{};
-	DWORD dataType = 0;
-	DWORD readSize = bufferSize;
-	LSTATUS regStatus = RegQueryValueEx(hKey, valueName, nullptr, &dataType, (BYTE*)buffer, &readSize);
-	if (regStatus != ERROR_SUCCESS || dataType != REG_SZ)
-		return false;
-
-	if (readSize == 0)
-	{
-		out.clear();
-		return false;
-	}
-
-#ifdef UNICODE
-	char converted[bufferSize + 1]{};
-
-	if (WideCharToMultiByte(CP_ACP, 0, (LPCWSTR)buffer, readSize / sizeof(wchar_t), converted, bufferSize, nullptr, nullptr) == 0)
-		return false;
-
-	out = converted;
-#else
-	out = buffer;
-#endif
-
-	return true;
+    DWORD bytes=0;
+    const DWORD flags=RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+    if (RegGetValueW(key,nullptr,name,flags,nullptr,nullptr,&bytes)!=ERROR_SUCCESS ||
+        !bytes || bytes>65536) return false;
+    out.resize(bytes/sizeof(wchar_t)+1);
+    if (RegGetValueW(key,nullptr,name,flags,nullptr,out.data(),&bytes)!=ERROR_SUCCESS) return false;
+    out.resize(wcslen(out.c_str()));
+    return !out.empty();
 }
 
-template<size_t bufferSize>
-static bool ReadRegistryStringW(std::wstring& out, HKEY hKey, const TCHAR* valueName)
+static bool ReadRegistryClsid(CLSID& id,HKEY key,const wchar_t* name)
 {
-	alignas(wchar_t) char buffer[bufferSize + sizeof(wchar_t)]{};
-	DWORD dataType = 0;
-	DWORD readSize = bufferSize;
-	LSTATUS regStatus = RegQueryValueEx(hKey, valueName, nullptr, &dataType, (BYTE*)buffer, &readSize);
-	if (regStatus != ERROR_SUCCESS || dataType != REG_SZ)
-		return false;
-
-	if (readSize == 0)
-	{
-		out.clear();
-		return false;
-	}
-
-#ifdef UNICODE
-	out = (wchar_t*)buffer;
-#else
-	wchar_t converted[bufferSize + 1]{};
-
-	if (MultiByteToWideChar(CP_ACP, 0, buffer, readSize, converted, bufferSize) == 0)
-		return false;
-
-	out = converted;
-#endif
-
-	return true;
-}
-
-static bool ReadRegistryClsid(CLSID& out, HKEY hKey, const TCHAR* valueName)
-{
-	//RegQueryValueEx
-
-#ifdef UNICODE
-	std::wstring str;
-	bool res = ReadRegistryStringW<128>(str, hKey, valueName);
-#else
-	std::string str;
-	bool res = ReadRegistryStringA<128>(str, hKey, valueName);
-#endif
-	if (!res)
-		return false;
-
-	HRESULT hr = CLSIDFromString(str.c_str(), &out);
-	if (FAILED(hr))
-		return false;
-
-	return true;
+    std::wstring s;
+    return RegistryText(s,key,name) && SUCCEEDED(CLSIDFromString(s.data(),&id));
 }
 
 static bool GetRegistryAsioDriverPath(std::string& out, const CLSID& clsid)
@@ -110,7 +48,9 @@ static bool GetRegistryAsioDriverPath(std::string& out, const CLSID& clsid)
 			regStatus = RegOpenKeyEx(hKeyClsidFound, INPROC_SERVER, 0, KEY_READ, &hKeyInprocServer);
 			if (regStatus == ERROR_SUCCESS)
 			{
-				result = ReadRegistryStringA<MAX_PATH>(out, hKeyInprocServer, nullptr);
+				std::wstring path;
+                result=RegistryText(path,hKeyInprocServer,nullptr);
+                if (result) out=AudioUtf8(path);
 				RegCloseKey(hKeyInprocServer);
 			}
 
@@ -144,7 +84,8 @@ static bool GetRegistryDriverInfo(AsioHelpers::DriverInfo& outInfo, HKEY hKey, c
 		if (result)
 		{
 			// read description
-			ReadRegistryStringA<128>(tmpInfo.Description, hksub, ASIO_DESC);
+			std::wstring description;
+            if (RegistryText(description,hksub,ASIO_DESC)) tmpInfo.Description=AudioUtf8(description);
 
 			// figure out DLL path
 			result = GetRegistryAsioDriverPath(tmpInfo.DllPath, tmpInfo.Clsid);
@@ -184,35 +125,35 @@ static std::optional<AsioHelpers::DriverInfo> GetWineAsioInfo()
 				break;
 			}
 
-			rslog::info_ts() << __FUNCTION__ << " - Looking for \"" << dllToFind << "\"...";
+			RS_INFO << __FUNCTION__ << " - Looking for \"" << dllToFind << "\"...";
 
 			HMODULE hWineAsio = LoadLibraryExA(dllToFind, nullptr, DONT_RESOLVE_DLL_REFERENCES);
 			if (hWineAsio)
 			{
-				char path[512] = {};
-				if (GetModuleFileNameA(hWineAsio, path, sizeof(path) - 1))
+				wchar_t path[32768] = {};
+				if (GetModuleFileNameW(hWineAsio, path, 32767))
 				{
-					rslog::info_ts() << "  Loaded and found at \"" << path << "\"." << std::endl;
+					RS_INFO << "  Loaded and found at \"" << path << "\"." << std::endl;
 
 					AsioHelpers::DriverInfo info;
 					info.Clsid = { 0x48d0c522, 0xbfcc, 0x45cc, { 0x8b, 0x84, 0x17, 0xf2, 0x5f, 0x33, 0xe6, 0xe8 } };
 					info.Description = "Auto-detected wineasio dll";
-					info.DllPath = path;
+					info.DllPath = AudioUtf8(path);
 					info.Name = "wineasio-rsasio";
 
-					rslog::info_ts() << "  name: " << info.Name.c_str() << std::endl;
+					RS_INFO << "  name: " << info.Name.c_str() << std::endl;
 					result = info;
 					keepLooking = false;
 				}
 				else
 				{
-					rslog::info_ts() << "  Loaded but could not get path." << std::endl;
+					RS_INFO << "  Loaded but could not get path." << std::endl;
 				}
 				FreeLibrary(hWineAsio);
 			}
 			else
 			{
-				rslog::info_ts() << "  Not found." << std::endl;
+				RS_INFO << "  Not found." << std::endl;
 			}
 		}
 	}
@@ -224,7 +165,7 @@ std::vector<AsioHelpers::DriverInfo> AsioHelpers::FindDrivers()
 {
 	static std::optional<AsioHelpers::DriverInfo> WineAsioInfo = GetWineAsioInfo();
 
-	rslog::info_ts() << __FUNCTION__ << std::endl;
+	RS_INFO << __FUNCTION__ << std::endl;
 
 	std::vector<AsioHelpers::DriverInfo> result;
 
@@ -240,7 +181,7 @@ std::vector<AsioHelpers::DriverInfo> AsioHelpers::FindDrivers()
 			AsioHelpers::DriverInfo info;
 			if (GetRegistryDriverInfo(info, hkEnum, keyName))
 			{
-				rslog::info_ts() << "  " << info.Name.c_str() << std::endl;
+				RS_INFO << "  " << info.Name.c_str() << std::endl;
 				result.push_back(std::move(info));
 			}
 		}
@@ -250,7 +191,7 @@ std::vector<AsioHelpers::DriverInfo> AsioHelpers::FindDrivers()
 
 	if (WineAsioInfo.has_value())
 	{
-		rslog::info_ts() << "  " << (*WineAsioInfo).Name.c_str() << std::endl;
+		RS_INFO << "  " << (*WineAsioInfo).Name.c_str() << std::endl;
 		result.push_back(*WineAsioInfo);
 	}
 

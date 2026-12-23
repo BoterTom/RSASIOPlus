@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include "AudioTiming.h"
 
 #include "ComBaseUnknown.h"
 
@@ -12,7 +13,8 @@
 class IAsioBufferSwitchListener
 {
 public:
-	virtual void OnAsioBufferSwitch(unsigned buffIdx) = 0;
+	virtual bool OnAsioBufferSwitch(unsigned buffIdx, bool resync) = 0;
+    virtual bool IsCapture() const = 0;
 };
 
 class AsioSharedHost : public ComBaseUnknown<IUnknown>
@@ -24,6 +26,13 @@ public:
 	virtual ~AsioSharedHost();
 
 	bool IsValid() const;
+    bool IsSetup() const { return m_IsSetup; }
+    auto LockSetup() { return std::unique_lock<std::recursive_mutex>(m_StartStopMutex); }
+    bool Matches(REFCLSID id,const std::string& path) const { return m_clsid==id && path==m_AsioDllPath; }
+    void RequestChannels(bool output,unsigned base,unsigned count);
+    size_t ActiveOutputs() const { return m_outputs.size(); }
+    void ClearOutputs(unsigned index) const;
+    unsigned InputLatency() const { return m_inputLatency.load(std::memory_order_relaxed); }
 	IAsioDriver* GetDriver() { return m_Driver; }
 	const bool GetIsAsio4All() const { return m_AsioDllIsAsio4all; }
 
@@ -75,8 +84,10 @@ private:
 	HMODULE m_Module = nullptr;
 	IAsioDriver* m_Driver = nullptr;
 	std::atomic<ULONG> m_StartCount{ 0 };
-	std::atomic<uint64_t> m_DroppedBufferSwitches{ 0 };
-	std::mutex m_StartStopMutex;
+	std::recursive_mutex m_StartStopMutex;
+    CLSID m_clsid{};
+    std::atomic<bool> m_invalid{false}, m_resync{false};
+    std::atomic<unsigned> m_inputLatency{0};
 	bool m_PostOutputReady = false;
 	std::atomic<bool> m_IsSetup{false}, m_rateChanged{false};
 	bool m_debug = false;
@@ -92,14 +103,20 @@ private:
 	std::vector<ASIOBufferInfo> m_AsioBuffers;
 	std::vector<ASIOChannelInfo> m_AsioInChannelInfo;
 	std::vector<ASIOChannelInfo> m_AsioOutChannelInfo;
-	std::set<IAsioBufferSwitchListener*> m_AsioBufferListeners;
+	using Plan = std::vector<IAsioBufferSwitchListener*>;
+    Plan m_plans[2];
+    std::atomic<unsigned> m_currentPlan{0}, m_readers{0};
+    void Publish(unsigned next);
+    struct Output { ASIOBufferInfo* buffer; size_t bytes; };
+    std::vector<Output> m_outputs;
+    std::vector<unsigned> m_lookup;
+    std::vector<unsigned char> m_requested;
 	std::mutex m_AsioMutex;
 	std::optional<ASIOSampleRate> m_SampleRateRestore;
 	ResamplingMode m_ResamplingMode = ResamplingMode_Auto;
 	std::atomic<DWORD> m_AsioSampleRate{0};
 
-	struct CallbackTiming { uint64_t count = 0, ticks = 0, longest = 0; };
-	CallbackTiming m_timing;
+	AudioTiming m_timing;
 
 	std::string m_DriverName;
 	std::string m_AsioDllPath;

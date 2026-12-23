@@ -12,6 +12,11 @@ struct StreamQueue
     bool adaptive, startup, recovering, inGap;
     uint32_t lastLow = 0;
     unsigned lowCount = 0;
+    static uint32_t FillTarget(uint32_t capacity, uint32_t enginePeriod, bool adaptive)
+    {
+        if (!adaptive || !enginePeriod) return capacity;
+        return (std::min)(capacity, enginePeriod + (enginePeriod+1)/2);
+    }
 
     void Configure(uint32_t rate, uint32_t callback, uint32_t periodFrames,
         uint32_t configured, uint32_t lookahead, uint32_t capacity, bool adapt, uint32_t now)
@@ -49,15 +54,17 @@ struct StreamQueue
         if (!adaptive) return;
         if (startup && now - started >= 45000) startup = false;
         // A single late wakeup is normal. Three low-water events close together
-        // buy half a millisecond before the next one turns into a dropout.
+        // buy a quarter of a millisecond before the next one turns into a dropout.
         if (nearEmpty && !gap && !startup)
         {
-            if (now - lastLow > 1000) lowCount = 0;
-            lastLow = now;
+            if (!lowCount || now - lastLow > 1000) { lowCount = 0; lastLow = now; }
             if (++lowCount >= 3 && now - lastChange >= 3000)
             {
-                reserve = (std::min)(ceiling, reserve + (step + 1) / 2);
-                lastGap = lastChange = now;
+                if (reserve < ceiling) {
+                    reserve = (std::min)(ceiling, reserve + (step + 3)/4);
+                    lastChange = now;
+                }
+                lastGap = now;
                 recovering = false;
                 lowCount = 0;
             }
@@ -66,9 +73,9 @@ struct StreamQueue
         {
             lowCount = 0;
             // Count a continuous dropout once, even across many render calls.
-            if (!inGap || newGap)
+            if ((!inGap || newGap) && reserve < ceiling)
             {
-                reserve = (std::min)(ceiling, reserve + step);
+                reserve = (std::min)(ceiling, reserve + (startup ? step : (step+1)/2));
                 lastChange = now;
             }
             lastGap = now;
@@ -77,7 +84,7 @@ struct StreamQueue
         else if (reserve > floor && now - lastGap >= (recovering ? 3000u : 12000u)
             && now - lastChange >= (recovering ? 3000u : 5000u))
         {
-            reserve -= (std::min)(step, reserve - floor);
+            reserve -= (std::min)(recovering ? step : (step+1)/2, reserve - floor);
             lastChange = now;
         }
         inGap = gap;
@@ -96,6 +103,7 @@ struct StreamClock
         const double desired = 0.32 * filtered + integral;
         if (learn && (std::abs(desired) < 0.001 || desired * filtered < 0))
             integral = std::clamp(integral + 0.02 * dt * filtered, -0.00075, 0.00075);
-        correction += dt / (0.15 + dt) * (std::clamp(desired, -0.001, 0.001) - correction);
+        const double delta = dt / (0.15 + dt) * (std::clamp(desired, -0.001, 0.001) - correction);
+        correction += std::clamp(delta, -0.002*dt, 0.002*dt);
     }
 };

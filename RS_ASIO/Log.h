@@ -3,6 +3,8 @@
 #include <ostream>
 
 // Avoid evaluating diagnostic arguments on the audio thread when disabled.
+#define RS_INFO if (!rslog::Enabled()) {} else rslog::info_ts()
+#define RS_ERROR if (!rslog::Enabled()) {} else rslog::error_ts()
 #define RS_DEBUG_LOG if (!rslog::DebugEnabled()) {} else rslog::info_ts()
 
 namespace rslog
@@ -22,6 +24,7 @@ namespace rslog
 	Line error_ts();
 
 	bool DebugEnabled();
+	bool Enabled();
 	void InitLog();
 	void CleanupLog();
 }

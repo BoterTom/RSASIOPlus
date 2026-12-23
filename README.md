@@ -1,7 +1,7 @@
 ![RSASIO+ for Rocksmith 2014 Remastered. ASIO monitoring and Windows streaming.](docs/rsasio-plus.svg)
 
 <p align="center">
-  <a href="https://github.com/BoterTom/RSASIOPlus/releases/download/v1.11/RSASIO-Plus-1.11-x86.zip"><strong>Download v1.11 for Windows (x86)</strong></a>
+  <a href="https://github.com/BoterTom/RSASIOPlus/releases/download/v1.2/RSASIO-Plus-1.2-x86.zip"><strong>Download v1.2 for Windows (x86)</strong></a>
   &nbsp; &middot; &nbsp; <a href="#quick-start">Quick start</a>
   &nbsp; &middot; &nbsp; <a href="#comparison-with-rs-asio">Compare editions</a>
   &nbsp; &middot; &nbsp; <a href="#measurements">Measurements</a>
@@ -20,17 +20,17 @@ This is an independent fork of [Micael Dias's RS ASIO](https://github.com/mdias/
 | Listen on separate USB headphones | Windows playback device | `Enable=1` and `Device=default` if those headphones are the default |
 | Record with OBS or share in Discord | Interface headphones | `Enable=1` and `Device=` set to the playback side of a virtual cable |
 
-**New in [1.11](CHANGELOG.md)** · Faster Float32 playback, capture and Int32 conversion on AVX2 systems. Keep your existing 1.1 settings.
+**New in [1.2](CHANGELOG.md)** · Earlier submission to the Windows stream, a shorter Kaiser filter for clock correction and finer control over adaptive buffering. Keep your existing 1.11 settings.
 
 ## Quick start
 
-**Already using RS ASIO?** Close the game, back up your current files and replace both DLLs from the [release ZIP](https://github.com/BoterTom/RSASIOPlus/releases/tag/v1.11). Keep your working driver and channel settings. Copy the [stream section](RS_ASIO/RS_ASIO_STREAM_OUTPUT.ini.example) into your INI once, then jump to [Choose your output](#3-choose-your-output).
+**Already using RS ASIO?** Close the game, back up your current files and replace both DLLs from the [release ZIP](https://github.com/BoterTom/RSASIOPlus/releases/tag/v1.2). Keep your working driver and channel settings. Copy the [stream section](RS_ASIO/RS_ASIO_STREAM_OUTPUT.ini.example) into your INI once, then jump to [Choose your output](#3-choose-your-output).
 
 ### 1. Install the three files
 
 1. Use the Steam edition of Rocksmith 2014 Remastered on Windows. Install the **32-bit ASIO driver** for your interface, even on 64-bit Windows. Start at 48 kHz if your interface supports it.
 2. In Steam, right-click the game and choose **Manage > Browse local files**. Close the game and back up any existing files with the names listed below.
-3. Download **[RSASIO-Plus-1.11-x86.zip](https://github.com/BoterTom/RSASIOPlus/releases/download/v1.11/RSASIO-Plus-1.11-x86.zip)** from the release assets. Extract the three files directly beside `Rocksmith2014.exe`.
+3. Download **[RSASIO-Plus-1.2-x86.zip](https://github.com/BoterTom/RSASIOPlus/releases/download/v1.2/RSASIO-Plus-1.2-x86.zip)** from the release assets. Extract the three files directly beside `Rocksmith2014.exe`.
 
 | File | Purpose |
 | --- | --- |
@@ -87,49 +87,40 @@ AutoReconnect=1
 - **Check the result:** look for `WASAPI output started` in the log. If you hear an echo, turn off duplicate monitoring in your recording software. For timing-sensitive playing, listen directly through the ASIO interface.
 
 > [!IMPORTANT]
-> Keep the ASIO output driver configured. The Windows stream copies the processed game mix from that output. Leave `EnableWasapiOutputs=0` for this setup. Put INI comments on separate lines.
+> Keep the ASIO output driver configured. The Windows stream receives a copy of the game mix before conversion to the ASIO device format. Leave `EnableWasapiOutputs=0` for this setup. Put INI comments on separate lines.
 
 ## Comparison with RS ASIO
 
 The baseline is [mdias/rs_asio at 3538497](https://github.com/mdias/rs_asio/commit/3538497e6c193ebabdb31bee17766dd6e371e02a). Both editions support ASIO input and output, driver/host/custom block sizes and optional 44.1 kHz operation.
 
-| Capability | Original RS ASIO | RSASIO+ 1.11 |
+| Capability | Original RS ASIO | RSASIO+ 1.2 |
 | --- | --- | --- |
 | Monitor through ASIO while recording | [External routing or hardware loopback](https://github.com/mdias/rs_asio/blob/3538497e6c193ebabdb31bee17766dd6e371e02a/docs/streaming/README.md) | Built-in copy to one Windows playback endpoint |
 | Separate USB headphones | Select Windows output or route externally | Keep ASIO active and choose the headphones by name |
 | Buffer control for the extra output | No built-in Windows mirror | Automatic sizing, manual ceiling or fixed target |
-| Independent device clocks | Handled by the external routing setup | Queue feedback and a 129-tap stereo resampler |
+| Independent device clocks | Handled by the external routing setup | Queue feedback and a variable-length Kaiser resampler |
 | Windows stream recovery | Depends on external routing | Follows the default device and retries after 250 ms to 4 s |
 | Diagnostics | Driver enumeration and setup logs | Driver list, optional debug trace and session statistics |
 
 ### Other changes in this fork
 
-- **Audio callback:** the ASIO producer writes to a bounded stereo ring buffer. A separate worker handles Windows playback. Batch reads reduce synchronization work in the render loop.
+- **Audio callback:** the game queues completed blocks in a bounded stereo ring buffer as soon as it releases them. A separate worker handles Windows playback. Batch reads reduce synchronization work in the render loop.
 - **Audio integrity:** missing playback blocks produce silence instead of replaying stale audio. Integer PCM gain retains fractional percentages, and widening conversions clear unused low bits.
 - **Stability:** corrected COM device releases and virtual memory cleanup. Buffer notifications and capture timestamps now share the same lock.
 - **Control:** disable logging or enable detailed diagnostics independently. The normal log still lists installed ASIO drivers. [See the full configuration](dist/RS_ASIO.ini).
 
 ## Measurements
 
-### ASIO callback benchmark
+At 48 kHz, the filter used for clock correction adds **40 frames (0.83 ms)** of group delay, down from 64 frames (1.33 ms). This delay is already included in the stream's minimum software reserve. Direct ASIO monitoring at matching rates bypasses the filter.
 
-| Game ↔ ASIO | 1.1 | 1.11 | Less processing time |
+### FIR processing benchmark
+
+| Stereo FIR path | 1.11 · 129 taps | 1.2 · 81 taps | Processing time saved |
 | --- | ---: | ---: | ---: |
-| Float32 ↔ Float32 | 1.519 µs | 0.608 µs | 60.0% |
-| Float32 ↔ Int32 | 2.651 µs | 0.631 µs | 76.2% |
+| AVX2 | 63.4 ns | 44.8 ns | **29.3%** |
+| SSE2 | 112.8 ns | 75.8 ns | **32.8%** |
 
-Median of 10 run averages using a synthetic ASIO driver at 48 kHz, 64 frames, mono input and stereo output, with Windows streaming disabled. These figures measure callback execution time. Buffer sizes, FIR filtering and latency targets are unchanged.
-
-### FIR Processing Benchmark
-
-| 129-tap stereo FIR | Time per stereo frame |
-| --- | ---: |
-| SSE2 | 115.8 ns |
-| AVX2 | 64.1 ns |
-
-**44.6% less processing time · 1.81× throughput** on the test system. Both paths produced identical output for the tested samples.
-
-The benchmark used the best of five runs of 200,000 stereo frames per path in an optimized Windows x86 build. It measures filter processing only. End-to-end latency and total game CPU usage depend on the rest of the audio path.
+Time per stereo frame on the same test system, using the best of five runs of 200,000 frames per path. The optimized Windows x86 benchmark sweeps fractional phases at a nominal 1:1 ratio. It measures the filter alone. End-to-end latency and total CPU use depend on the driver, Windows audio period and the rest of the signal path.
 
 ## Tuning and troubleshooting
 
@@ -139,12 +130,12 @@ The benchmark used the best of five runs of 200,000 stereo frames per path in an
 | Game audio works but the stream is silent | Check `[Asio.Output]`, `Enable=1` under `[Stream.Output]`, and the Windows device name. Try a different endpoint if ASIO holds the same device exclusively. |
 | Only the Windows stream crackles | Try `AdaptiveLatency=0` and `BufferMilliseconds=18` as a fixed starting point. Increase gradually if the log still reports underruns. |
 | The ASIO output also crackles | Raise the block size one step in the ASIO driver panel. Keep `BufferSizeMode=driver` while testing. |
-| Unsure which build loaded | The startup log shows `RSASIO+ 1.11`. The upstream compatibility version is `0.7.5`. |
+| Unsure which build loaded | The startup log shows `RSASIO+ 1.2`. The upstream compatibility version is `0.7.5`. |
 
 <details>
 <summary><strong>How automatic buffering responds to interruptions</strong></summary>
 
-With `BufferMilliseconds=0`, the starting target depends on the endpoint period, ASIO block size, sample rate and filter lookahead. The reserve covers the next render request and timing variation. One continuous shortage triggers one increase.
+With `BufferMilliseconds=0`, the starting target depends on the endpoint period, ASIO block size, sample rate and filter lookahead. Adaptive mode starts by filling up to 1.5 Windows engine periods, limited by the endpoint capacity. The logged target covers one engine period plus the software reserve. One continuous shortage triggers one increase.
 
 During the first 45 seconds, the target can decrease after three stable seconds. After a later interruption, it waits 12 stable seconds and then steps down every five seconds. The actual queue follows gradually. Each new stream starts with a fresh calculation.
 

@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "ScopedInterface.h"
 #include "RSDeviceCollection.h"
 
 RSDeviceCollection::RSDeviceCollection()
@@ -57,7 +58,7 @@ bool RSDeviceCollection::UpdateDevicesFromCollection(IMMDeviceCollection& collec
 	}
 
 	// extract devices into a vector to ease data iterating
-	std::vector<IMMDevice*> devices;
+	std::vector<ScopedInterface<IMMDevice>> devices;
 	devices.reserve(n);
 
 	for (UINT i = 0; i < n; ++i)
@@ -65,7 +66,7 @@ bool RSDeviceCollection::UpdateDevicesFromCollection(IMMDeviceCollection& collec
 		IMMDevice* dev = nullptr;
 		if (SUCCEEDED(collection.Item(i, &dev)))
 		{
-			devices.push_back(dev);
+			devices.emplace_back(dev);
 		}
 	}
 
@@ -73,32 +74,16 @@ bool RSDeviceCollection::UpdateDevicesFromCollection(IMMDeviceCollection& collec
 	{
 		RemoveIf([&devices](IMMDevice* dev) -> bool
 			{
-				return std::find(devices.begin(), devices.end(), dev) == devices.end();
+				return std::none_of(devices.begin(),devices.end(),[dev](const auto& item){return item.get()==dev;});
 			});
 	}
 
-	// add the new ones
-	UINT numAdded = 0;
-	for (IMMDevice* dev : devices)
-	{
-		if (!HasDevice(dev))
-		{
-			dev->AddRef();
-			m_Devices.push_back(dev);
-			++numAdded;
-		}
-	}
-
-	// release temporary devices array
-	for (IMMDevice* dev : devices)
-	{
-		dev->Release();
-	}
-	devices.clear();
-
-	//rslog::info_ts() << "Added " << numAdded << " to collection; total now is " << m_Devices.size() << std::endl;
-
-	return true;
+    for (auto& dev : devices)
+        if (dev && !HasDevice(dev.get())) {
+            m_Devices.push_back(dev.get());
+            dev.release();
+        }
+    return true;
 }
 
 bool RSDeviceCollection::HasDevice(IMMDevice* device) const
@@ -110,8 +95,8 @@ void RSDeviceCollection::AddDevice(IMMDevice* device)
 {
 	if (device)
 	{
-		device->AddRef();
 		m_Devices.push_back(device);
+		device->AddRef();
 	}
 }
 

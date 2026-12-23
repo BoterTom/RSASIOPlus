@@ -107,36 +107,36 @@ void PatchOriginalCode_d1b38fcb()
 
 	if (offsets_CoCreateInstanceAbs.size() == 0 && offsets_PaMarshalPointers.size() == 0 && offsets_PaUnmarshalPointers.size() == 0)
 	{
-		rslog::error_ts() << "No valid locations for patching were found. Make sure you're trying this on the right game version." << std::endl;
+		RS_ERROR << "No valid locations for patching were found. Make sure you're trying this on the right game version." << std::endl;
 	}
 	else
 	{
 		// patch CoCreateInstance calls
-		rslog::info_ts() << "Patching CoCreateInstance" << std::endl;
+		RS_INFO << "Patching CoCreateInstance" << std::endl;
 		Patch_CallAbsoluteIndirectAddress(offsets_CoCreateInstanceAbs, (void*)&Patched_CoCreateInstance, 1);
 		//Patch_CallRelativeAddress<(void*)&Patched_CoCreateInstance>(offsets_CoCreateInstanceRel);
 
 		// patch PortAudio MarshalStreamComPointers
-		rslog::info_ts() << "Patching PortAudio MarshalStreamComPointers" << std::endl;
+		RS_INFO << "Patching PortAudio MarshalStreamComPointers" << std::endl;
 		Patch_CallRelativeAddress(offsets_PaMarshalPointers, (void*)&Patched_PortAudio_MarshalStreamComPointers);
 
 		// patch PortAudio UnmarshalStreamComPointers
-		rslog::info_ts() << "Patching PortAudio UnmarshalStreamComPointers" << std::endl;
+		RS_INFO << "Patching PortAudio UnmarshalStreamComPointers" << std::endl;
 		Patch_CallRelativeAddress(offsets_PaUnmarshalPointers, (void*)&Patched_PortAudio_UnmarshalStreamComPointers);
 
 		// patch two guitar cables connected message in single-player
-		rslog::info_ts() << "Patching Two Guitar Tones Connected Message Box (starting menu) (num locations: " << offsets_TwoRealToneCablesMessageBoxStarting.size() << ")" << std::endl;
+		RS_INFO << "Patching Two Guitar Tones Connected Message Box (starting menu) (num locations: " << offsets_TwoRealToneCablesMessageBoxStarting.size() << ")" << std::endl;
 		for (void* offset : offsets_TwoRealToneCablesMessageBoxStarting)
 		{
 			const BYTE replaceBytes[]
 			{
 				0xeb, // jmp rel8
 			};
-			rslog::info_ts() << "Patching bytes at " << offset << std::endl;
+			RS_INFO << "Patching bytes at " << offset << std::endl;
 			Patch_ReplaceWithBytes(offset, sizeof(replaceBytes), replaceBytes);
 		}
 
-		rslog::info_ts() << "Patching Two Guitar Tones Connected Message Box (main menu) (num locations: " << offsets_TwoRealToneCablesMessageBoxMainMenu.size() << ")" << std::endl;
+		RS_INFO << "Patching Two Guitar Tones Connected Message Box (main menu) (num locations: " << offsets_TwoRealToneCablesMessageBoxMainMenu.size() << ")" << std::endl;
 		for (void* offset : offsets_TwoRealToneCablesMessageBoxMainMenu)
 		{
 			const BYTE replaceBytes[]
@@ -144,12 +144,12 @@ void PatchOriginalCode_d1b38fcb()
 				0x90, // original instruction at this point is 6 byte wide, we only need 5 bytes, so put a nop here
 				0xe9, // jmp rel32
 			};
-			rslog::info_ts() << "Patching bytes at " << offset << std::endl;
+			RS_INFO << "Patching bytes at " << offset << std::endl;
 			Patch_ReplaceWithBytes(offset, sizeof(replaceBytes), replaceBytes);
 		}
 
 		// patch weird crash (this crash happens even without rs-asio) when certain audio devices are present (like voicemeeter modern versions)
-		rslog::info_ts() << "Patching unknown crash when certain audio devices are found (num locations: " << offsets_UnknownCrash.size() << ")" << std::endl;
+		RS_INFO << "Patching unknown crash when certain audio devices are found (num locations: " << offsets_UnknownCrash.size() << ")" << std::endl;
 		for (void* offset : offsets_UnknownCrash)
 		{
 			const BYTE replaceBytes[]
@@ -158,7 +158,7 @@ void PatchOriginalCode_d1b38fcb()
 				0x31, 0xc9, // xor ecx, ecx
 				0x31, 0xdb, // xor ebx, ebx
 			};
-			rslog::info_ts() << "Patching bytes at " << offset << std::endl;
+			RS_INFO << "Patching bytes at " << offset << std::endl;
 			Patch_ReplaceWithBytes(offset, sizeof(replaceBytes), replaceBytes);
 		}
 	}

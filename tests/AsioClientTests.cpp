@@ -3,8 +3,10 @@
 #include "../RS_ASIO/RSAsioAudioClient.h"
 #include "../RS_ASIO/RSAsioDevice.h"
 #include "../RS_ASIO/Configurator.h"
-#include <cassert>
+#include "Check.h"
+#include "../RS_ASIO/WasapiStreamOutput.h"
 #include <cmath>
+#include "../RS_ASIO/PolyphaseResampler.h"
 
 std::wstring GetConfigFilePath() { return {}; }
 static unsigned gameRate;
@@ -26,8 +28,8 @@ struct Driver : IAsioDriver {
     void getDriverName(char* s) override { strcpy_s(s,32,"Synthetic"); }
     long getDriverVersion() override { return 1; }
     void getErrorMessage(char* s) override { *s=0; }
-    ASIOError start() override { assert(!running++); return ASE_OK; }
-    ASIOError stop() override { assert(!--running); return ASE_OK; }
+    ASIOError start() override { CHECK(!running++); return ASE_OK; }
+    ASIOError stop() override { CHECK(!--running); return ASE_OK; }
     ASIOError getChannels(long* a,long* b) override {*a=1;*b=2;return ASE_OK;}
     ASIOError getLatencies(long* a,long* b) override {*a=*b=64;return ASE_OK;}
     ASIOError getBufferSize(long* a,long* b,long* c,long* d) override {*a=*b=*c=64;*d=0;return ASE_OK;}
@@ -42,7 +44,7 @@ struct Driver : IAsioDriver {
         return ASE_OK;
     }
     ASIOError createBuffers(ASIOBufferInfo* b,long n,long size,ASIOCallbacks* c) override {
-        assert(n==3 && size==64);
+        CHECK(n==3 && size==64);
         for (int i=0;i<2;++i) {
             b[0].buffers[i]=left[i]; b[1].buffers[i]=right[i]; b[2].buffers[i]=in[i];
             std::fill_n(in[i],64,0.25f);
@@ -50,7 +52,7 @@ struct Driver : IAsioDriver {
         callbacks=*c;
         return ASE_OK;
     }
-    ASIOError disposeBuffers() override {assert(!running);return ASE_OK;}
+    ASIOError disposeBuffers() override {CHECK(!running);return ASE_OK;}
     ASIOError controlPanel() override {return ASE_NotPresent;}
     ASIOError future(long,void*) override {return ASE_NotPresent;}
     ASIOError outputReady() override {return ASE_OK;}
@@ -62,12 +64,34 @@ struct Factory : ComBaseUnknown<IClassFactory> {
 #pragma comment(linker,"/EXPORT:DllGetClassObject=_DllGetClassObject@12,PRIVATE")
 extern "C" HRESULT __stdcall DllGetClassObject(REFCLSID,REFIID,void** out) { *out=new Factory; return S_OK; }
 
+// Inject a queue with no worker. The sample must be observable before the
+// driver's next callback, and the callback must not produce a duplicate.
+struct StreamOutputTests {
+    static void Attach(RSAsioAudioClient& out) {
+        out.m_StreamOutput=std::make_unique<WasapiStreamOutput>();
+        auto& s=*out.m_StreamOutput;
+        CHECK(s.Initialize("default",gameRate,0,100,out.m_bufferNumFrames,0,true,false,false,false));
+        out.m_streamMix.resize(2*out.m_bufferNumFrames);
+        s.m_ready=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        CHECK(s.m_ready);
+        s.m_accept=true;
+    }
+    static void Verify(RSAsioAudioClient& out,unsigned expected) {
+        auto& q=out.m_StreamOutput->m_ring;
+        CHECK(q.GetAvailableFrames()==expected);
+        q.BeginRead();
+        float l,r;
+        for (unsigned j=0;j<expected;++j) CHECK(q.ReadNext(l,r) && l==0.5f && r==-0.25f);
+        q.EndRead();
+    }
+    static void Detach(RSAsioAudioClient& out) { out.m_StreamOutput.reset(); }
+};
 static void Run()
 {
     char path[MAX_PATH]{};
-    assert(GetModuleFileNameA(nullptr,path,MAX_PATH));
+    CHECK(GetModuleFileNameA(nullptr,path,MAX_PATH));
     auto* h=new AsioSharedHost(CLSID{},path);
-    assert(h->IsValid());
+    CHECK(h->IsValid());
     auto* drv=static_cast<Driver*>(h->GetDriver());
     HANDLE events[]{CreateEventW(nullptr,FALSE,FALSE,nullptr), CreateEventW(nullptr,FALSE,FALSE,nullptr)};
     auto open=[&](bool output) {
@@ -77,63 +101,106 @@ static void Run()
         auto* client=new RSAsioAudioClient(*device);
         device->Release();
         WAVEFORMATEX* mix = nullptr;
-        assert(client->GetMixFormat(&mix)==S_OK && mix->nSamplesPerSec==gameRate);
+        CHECK(client->GetMixFormat(&mix)==S_OK && mix->nSamplesPerSec==gameRate);
         CoTaskMemFree(mix);
         WAVEFORMATEX fmt{WAVE_FORMAT_IEEE_FLOAT,2,gameRate,gameRate*8,8,32,0};
-        assert(client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE,AUDCLNT_STREAMFLAGS_EVENTCALLBACK,13333,13333,&fmt,nullptr)==S_OK);
-        assert(client->SetEventHandle(events[output])==S_OK);
+        CHECK(client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE,AUDCLNT_STREAMFLAGS_EVENTCALLBACK,13333,13333,&fmt,nullptr)==S_OK);
+        CHECK(client->SetEventHandle(events[output])==S_OK);
         return client;
     };
     auto* out=open(true);
     auto* in=open(false);
     IAudioRenderClient* w=nullptr;
     IAudioCaptureClient* r=nullptr;
-    assert(out->GetService(IID_PPV_ARGS(&w))==S_OK);
-    assert(in->GetService(IID_PPV_ARGS(&r))==S_OK);
+    CHECK(out->GetService(IID_PPV_ARGS(&w))==S_OK);
+    CHECK(in->GetService(IID_PPV_ARGS(&r))==S_OK);
     UINT32 n=0;
-    assert(out->GetBufferSize(&n)==S_OK && n==unsigned(std::ceil(64*gameRate/rate)));
+    CHECK(out->GetBufferSize(&n)==S_OK && n==unsigned(std::ceil(64*gameRate/rate)));
     BYTE* p=nullptr;
-    assert(w->GetBuffer(n,&p)==S_OK);
-    assert(out->Reset()==AUDCLNT_E_BUFFER_OPERATION_PENDING);
-    assert(w->ReleaseBuffer(n,AUDCLNT_BUFFERFLAGS_SILENT)==S_OK);
-    assert(out->Reset()==S_OK);
-    assert(out->Start()==S_OK && in->Start()==S_OK);
+    CHECK(w->GetBuffer(n,&p)==S_OK);
+    CHECK(out->Reset()==AUDCLNT_E_BUFFER_OPERATION_PENDING);
+    CHECK(w->ReleaseBuffer(n,AUDCLNT_BUFFERFLAGS_SILENT)==S_OK);
+    CHECK(out->Reset()==S_OK);
+    CHECK(out->Start()==S_OK && in->Start()==S_OK);
     callbacks.bufferSwitch(-1,0);
+    StreamOutputTests::Attach(*out);
+    PolyphaseResampler capture, render;
+    capture.Initialize(rate/gameRate,true,0,gameRate);
+    render.Initialize(gameRate/rate,true,0,unsigned(rate));
     UINT64 position=0;
     for (int i=0;i<2000;++i) {
         if (WaitForSingleObject(events[1],0)==WAIT_OBJECT_0) {
-            assert(w->GetBuffer(n,&p)==S_OK);
+            CHECK(w->GetBuffer(n,&p)==S_OK);
             for (unsigned j=0;j<n;++j) {
                 ((float*)p)[2*j]=0.5f;
                 ((float*)p)[2*j+1]=-0.25f;
             }
-            assert(w->ReleaseBuffer(n,0)==S_OK);
+            CHECK(w->ReleaseBuffer(n,0)==S_OK);
+            if (i<75) StreamOutputTests::Verify(*out,n);
         }
         callbacks.bufferSwitch(i%2,0);
-        // The 129-tap filter needs its entire source window before the DC check.
-        if (i*64*gameRate/rate >= 129) {
+        if (i<75) StreamOutputTests::Verify(*out,0);
+        if (i==74) StreamOutputTests::Detach(*out);
+        // Each filter needs its entire source window before the DC check.
+        if (i*64*gameRate/rate >= render.Taps()) {
             for (int j=0;j<64;++j) {
                 if (std::abs(drv->left[i%2][j]-0.5f)>=1e-5f) { fprintf(stderr,"failure at rate %.0f block %d sample %d values %g %d\n",rate,i,j,drv->left[i%2][j],drv->right[i%2][j]); abort(); }
-                assert(drv->right[i%2][j]==-8192);
+                CHECK(drv->right[i%2][j]==-8192);
             }
         }
-        assert(WaitForSingleObject(events[0],0)==WAIT_OBJECT_0);
+        CHECK(WaitForSingleObject(events[0],0)==WAIT_OBJECT_0);
         DWORD flags; UINT32 frames; UINT64 pos,t;
-        assert(r->GetBuffer(&p,&frames,&flags,&pos,&t)==S_OK && t && !flags && pos==position);
-        if (i*64>=129) for (unsigned j=0;j<frames*2;++j) assert(std::abs(((float*)p)[j]-0.25f)<1e-5f);
+        CHECK(r->GetBuffer(&p,&frames,&flags,&pos,&t)==S_OK && t && !flags && pos==position);
+        if (i*64>=capture.Taps()) for (unsigned j=0;j<frames*2;++j) CHECK(std::abs(((float*)p)[j]-0.25f)<1e-5f);
+        if (i==12) {
+            const auto old=p;
+            const auto oldTime=t;
+            const auto oldFrames=frames;
+            CHECK(r->ReleaseBuffer(frames+1)==AUDCLNT_E_INVALID_SIZE);
+            CHECK(r->ReleaseBuffer(0)==S_OK);
+            UINT32 next=0;
+            CHECK(r->GetNextPacketSize(&next)==S_OK && next==oldFrames);
+            CHECK(r->GetBuffer(&p,&frames,&flags,&pos,&t)==S_OK);
+            CHECK(p==old && t==oldTime && pos==position && frames==oldFrames);
+        }
         position+=frames;
-        assert(r->ReleaseBuffer(frames)==S_OK);
+        CHECK(r->ReleaseBuffer(frames)==S_OK);
+        if (i==80 || i==627) {
+            CHECK(in->Stop()==S_OK && out->Stop()==S_OK && !running);
+            CHECK(out->Start()==S_OK && in->Start()==S_OK);
+        }
     }
-    assert(out->Stop()==S_OK && running==1);
-    assert(in->Stop()==S_OK && !running);
-    assert(out->Release()>0 && in->Release()>0);
+    CHECK(callbacks.asioMessage(kAsioSelectorSupported,kAsioResyncRequest,nullptr,nullptr));
+    CHECK(callbacks.asioMessage(kAsioResyncRequest,0,nullptr,nullptr));
+    callbacks.bufferSwitch(0,0);
+    DWORD flags=0; UINT32 size=0;
+    CHECK(r->GetBuffer(&p,&size,&flags,nullptr,nullptr)==S_OK);
+    CHECK(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY);
+    CHECK(r->ReleaseBuffer(size)==S_OK);
+    CHECK(out->Stop()==S_OK && running==1);
+    CHECK(in->Stop()==S_OK && !running);
+    CHECK(in->Reset()==S_OK && out->Reset()==S_OK);
+    CHECK(in->Start()==S_OK);
+    callbacks.bufferSwitch(1,0);
+    UINT64 resetPos=1;
+    CHECK(r->GetBuffer(&p,&size,&flags,&resetPos,nullptr)==S_OK && resetPos==0);
+    CHECK(r->ReleaseBuffer(size)==S_OK);
+    callbacks.sampleRateDidChange(rate+1);
+    CHECK(r->GetBuffer(&p,&size,&flags,nullptr,nullptr)==AUDCLNT_E_DEVICE_INVALIDATED);
+    CHECK(in->Stop()==S_OK);
+    CHECK(out->Release()>0 && in->Release()>0);
     w->Release(); r->Release();
     h->Release();
-    assert(!alive);
+    CHECK(!alive);
     for (auto e:events) CloseHandle(e);
     printf("Game %u / ASIO duplex %.0f Hz passed\n",gameRate,rate);
 }
 int main() {
+    DWORD before=0,after=0;
+    CHECK(GetProcessHandleCount(GetCurrentProcess(),&before));
     for(unsigned game : {48000u,44100u})
         for(double r : {48000.,44100.,96000.,192000.}) { gameRate=game; rate=r; Run(); }
+    CHECK(GetProcessHandleCount(GetCurrentProcess(),&after));
+    printf("ASIO lifetime handles %lu -> %lu, live drivers %u\n",before,after,alive);
+    CHECK(!alive && after<=before+2);
 }

@@ -40,7 +40,7 @@ DWORD GetImageCrc32()
 	bool success = crc32file(exePath, crc);
 	if (!success)
 	{
-		rslog::error_ts() << "Could not get the executable crc32" << std::endl;
+		RS_ERROR << "Could not get the executable crc32" << std::endl;
 		return 0;
 	}
 
@@ -59,7 +59,7 @@ std::vector<void*> FindBytesOffsets(const BYTE* bytes, size_t numBytes)
 	MODULEINFO baseModuleInfo;
 	if (!GetModuleInformation(GetCurrentProcess(), baseModuleHandle, &baseModuleInfo, sizeof(baseModuleInfo)))
 	{
-		rslog::error_ts() << "Could not get base module info" << std::endl;
+		RS_ERROR << "Could not get base module info" << std::endl;
 		return result;
 	}
 	if (!bytes || numBytes == 0 || numBytes > baseModuleInfo.SizeOfImage)
@@ -91,11 +91,11 @@ std::vector<void*> FindBytesOffsets(const BYTE* bytes, size_t numBytes)
 
 void Patch_CallAbsoluteIndirectAddress(const std::vector<void*>& offsets, void* TargetFn, size_t numNopsFollowing)
 {
-	rslog::info_ts() << __FUNCTION__ << " - num locations: " << offsets.size() << std::endl;
+	RS_INFO << __FUNCTION__ << " - num locations: " << offsets.size() << std::endl;
 
 	for (void* offset : offsets)
 	{
-		rslog::info_ts() << "Patching call at " << offset << std::endl;
+		RS_INFO << "Patching call at " << offset << std::endl;
 
 		long targetRelAddress = (long)TargetFn - ((long)offset + 5);
 
@@ -105,7 +105,7 @@ void Patch_CallAbsoluteIndirectAddress(const std::vector<void*>& offsets, void* 
 		DWORD oldProtectFlags = 0;
 		if (!RedirectedVirtualProtect(offset, patchSize, PAGE_WRITECOPY, &oldProtectFlags))
 		{
-			rslog::error_ts() << "Failed to change memory protection" << std::endl;
+			RS_ERROR << "Failed to change memory protection" << std::endl;
 		}
 		else
 		{
@@ -120,7 +120,7 @@ void Patch_CallAbsoluteIndirectAddress(const std::vector<void*>& offsets, void* 
 			FlushInstructionCache(GetCurrentProcess(), offset, patchSize);
 			if (!RedirectedVirtualProtect(offset, patchSize, oldProtectFlags, &oldProtectFlags))
 			{
-				rslog::error_ts() << "Failed to restore memory protection" << std::endl;
+				RS_ERROR << "Failed to restore memory protection" << std::endl;
 			}
 		}
 	}
@@ -128,11 +128,11 @@ void Patch_CallAbsoluteIndirectAddress(const std::vector<void*>& offsets, void* 
 
 void Patch_CallRelativeAddress(const std::vector<void*>& offsets, void* TargetFn)
 {
-	rslog::info_ts() << __FUNCTION__ << " - num locations: " << offsets.size() << std::endl;
+	RS_INFO << __FUNCTION__ << " - num locations: " << offsets.size() << std::endl;
 
 	for (void* offset : offsets)
 	{
-		rslog::info_ts() << "Patching call at " << offset << std::endl;
+		RS_INFO << "Patching call at " << offset << std::endl;
 
 		BYTE* bytes = (BYTE*)offset;
 
@@ -142,7 +142,7 @@ void Patch_CallRelativeAddress(const std::vector<void*>& offsets, void* TargetFn
 		DWORD oldProtectFlags = 0;
 		if (!RedirectedVirtualProtect(bytes, 6, PAGE_WRITECOPY, &oldProtectFlags))
 		{
-			rslog::error_ts() << "Failed to change memory protection" << std::endl;
+			RS_ERROR << "Failed to change memory protection" << std::endl;
 		}
 		else
 		{
@@ -156,7 +156,7 @@ void Patch_CallRelativeAddress(const std::vector<void*>& offsets, void* TargetFn
 
 			if (!RedirectedVirtualProtect(bytes, 6, oldProtectFlags, &oldProtectFlags))
 			{
-				rslog::error_ts() << "Failed to restore memory protection" << std::endl;
+				RS_ERROR << "Failed to restore memory protection" << std::endl;
 			}
 		}
 	}
@@ -167,7 +167,7 @@ void Patch_ReplaceWithNops(void* offset, size_t numBytes)
 	DWORD oldProtectFlags = 0;
 	if (!RedirectedVirtualProtect(offset, numBytes, PAGE_WRITECOPY, &oldProtectFlags))
 	{
-		rslog::error_ts() << "Failed to change memory protection" << std::endl;
+		RS_ERROR << "Failed to change memory protection" << std::endl;
 	}
 	else
 	{
@@ -180,7 +180,7 @@ void Patch_ReplaceWithNops(void* offset, size_t numBytes)
 		FlushInstructionCache(GetCurrentProcess(), offset, numBytes);
 		if (!RedirectedVirtualProtect(offset, numBytes, oldProtectFlags, &oldProtectFlags))
 		{
-			rslog::error_ts() << "Failed to restore memory protection" << std::endl;
+			RS_ERROR << "Failed to restore memory protection" << std::endl;
 		}
 	}
 }
@@ -190,7 +190,7 @@ bool Patch_ReplaceWithBytes(void* offset, size_t numBytes, const BYTE* replaceBy
 	DWORD oldProtectFlags = 0;
 	if (!RedirectedVirtualProtect(offset, numBytes, PAGE_WRITECOPY, &oldProtectFlags))
 	{
-		rslog::error_ts() << "Failed to change memory protection" << std::endl;
+		RS_ERROR << "Failed to change memory protection" << std::endl;
 		return false;
 	}
 	else
@@ -204,7 +204,7 @@ bool Patch_ReplaceWithBytes(void* offset, size_t numBytes, const BYTE* replaceBy
 		FlushInstructionCache(GetCurrentProcess(), offset, numBytes);
 		if (!RedirectedVirtualProtect(offset, numBytes, oldProtectFlags, &oldProtectFlags))
 		{
-			rslog::error_ts() << "Failed to restore memory protection" << std::endl;
+			RS_ERROR << "Failed to restore memory protection" << std::endl;
 			return false;
 		}
 	}
@@ -220,7 +220,7 @@ bool Patch_VerifyBytesAtRva(uintptr_t rva, const BYTE* expected, size_t numBytes
 		actual.data(), numBytes, &bytesRead) || bytesRead != numBytes ||
 		memcmp(actual.data(), expected, numBytes) != 0)
 	{
-		rslog::error_ts() << "GameSampleRate: FAILED (" << description << " at RVA 0x"
+		RS_ERROR << "GameSampleRate: FAILED (" << description << " at RVA 0x"
 			<< std::hex << rva << std::dec << "; unreadable or unexpected bytes)" << std::endl;
 		return false;
 	}
@@ -234,7 +234,7 @@ bool Patch_VerifyAndReplaceAtRva(uintptr_t rva, const BYTE* expected, const BYTE
 		return false;
 	if (!Patch_ReplaceWithBytes(reinterpret_cast<BYTE*>(GetModuleHandle(NULL)) + rva, numBytes, replacement))
 	{
-		rslog::error_ts() << "GameSampleRate: FAILED (write to " << description << " at RVA 0x"
+		RS_ERROR << "GameSampleRate: FAILED (write to " << description << " at RVA 0x"
 			<< std::hex << rva << std::dec << ")" << std::endl;
 		return false;
 	}
@@ -245,8 +245,7 @@ void Patch_GameSampleRate(const uintptr_t (&sites)[9], uintptr_t cabinetSiteRva)
 {
 	if (!Wants44100())
 	{
-		rslog::info_ts() << "GameSampleRate: SKIPPED (engine keeps 48000 Hz)" << std::endl;
-		InstallCabinetIRProbe(cabinetSiteRva);
+		RS_INFO << "GameSampleRate: SKIPPED (engine keeps 48000 Hz)" << std::endl;
 		return;
 	}
 
@@ -287,14 +286,21 @@ void Patch_GameSampleRate(const uintptr_t (&sites)[9], uintptr_t cabinetSiteRva)
 				--i;
 				const size_t prior = i < 3 ? i : 1;
 				if (!Patch_VerifyAndReplaceAtRva(sites[i], replacement[prior], expected[prior], sizes[prior], descriptions[i]))
-					rslog::error_ts() << "GameSampleRate: rollback failed at site " << i << std::endl;
+					RS_ERROR << "GameSampleRate: rollback failed at site " << i << std::endl;
 			}
 			return;
 		}
 	}
-	Confirm44100();
-	rslog::info_ts() << "GameSampleRate: PATCHED 9 sites (48000 -> 44100 Hz)" << std::endl;
-	InstallCabinetIRProbe(cabinetSiteRva);
+    if (!InstallCabinetIRProbe(cabinetSiteRva)) {
+        for (size_t i=9; i-- > 0;) {
+            const size_t type=i<3 ? i : 1;
+            if (!Patch_VerifyAndReplaceAtRva(sites[i],replacement[type],expected[type],sizes[type],descriptions[i]))
+                RS_ERROR << "GameSampleRate: rollback failed at site " << i << std::endl;
+        }
+        return;
+    }
+    Confirm44100();
+	RS_INFO << "GameSampleRate: PATCHED 9 sites (48000 -> 44100 Hz)" << std::endl;
 }
 
 static bool LoadNtDllFileContents(std::vector<char>& outBuffer)
@@ -302,21 +308,21 @@ static bool LoadNtDllFileContents(std::vector<char>& outBuffer)
 	HMODULE ntDllModule = GetModuleHandleA("ntdll.dll");
 	if (!ntDllModule)
 	{
-		rslog::error_ts() << "Failed to get ntdll.dll module" << std::endl;
+		RS_ERROR << "Failed to get ntdll.dll module" << std::endl;
 		return false;
 	}
 
 	char ntDllPath[MAX_PATH + 1]{ 0 };
 	if (GetModuleFileNameA(ntDllModule, ntDllPath, sizeof(ntDllPath)) == 0)
 	{
-		rslog::error_ts() << "Failed to get ntdll.dll path" << std::endl;
+		RS_ERROR << "Failed to get ntdll.dll path" << std::endl;
 		return false;
 	}
 
 	HANDLE file = CreateFileA(ntDllPath, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
 	if (file == INVALID_HANDLE_VALUE)
 	{
-		rslog::error_ts() << "Failed to open ntdll.dll for read" << std::endl;
+		RS_ERROR << "Failed to open ntdll.dll for read" << std::endl;
 		return false;
 	}
 
@@ -332,7 +338,7 @@ static bool LoadNtDllFileContents(std::vector<char>& outBuffer)
 			ReadFile(file, outBuffer.data(), fileSize, &numBytesRead, nullptr);
 			if (numBytesRead != fileSize)
 			{
-				rslog::error_ts() << "Failed to read " << fileSize << " bytes from ntdll.dll" << std::endl;
+				RS_ERROR << "Failed to read " << fileSize << " bytes from ntdll.dll" << std::endl;
 			}
 			else
 			{
@@ -351,14 +357,14 @@ void InitPatcher()
 	HMODULE ntdllMod = GetModuleHandleA("ntdll.dll");
 	if (!ntdllMod)
 	{
-		rslog::error_ts() << "Failed get handle for ntdll.dll" << std::endl;
+		RS_ERROR << "Failed get handle for ntdll.dll" << std::endl;
 		return;
 	}
 
 	pfnNtProtectVirtualMemory = (Type_NtProtectVirtualMemory)GetProcAddress(ntdllMod, "NtProtectVirtualMemory");
 	if (!pfnNtProtectVirtualMemory)
 	{
-		rslog::error_ts() << "Failed get proc address for NtProtectVirtualMemory in ntdll.dll" << std::endl;
+		RS_ERROR << "Failed get proc address for NtProtectVirtualMemory in ntdll.dll" << std::endl;
 		return;
 	}
 }
@@ -369,14 +375,14 @@ void DeinitPatcher()
 
 void PatchOriginalCode()
 {
-	rslog::info_ts() << __FUNCTION__ << std::endl;
+	RS_INFO << __FUNCTION__ << std::endl;
 
 	const DWORD image_crc32 = GetImageCrc32();
 
 	char image_crc32_str[16] = { 0 };
 	snprintf(image_crc32_str, 15, "0x%08x", image_crc32);
 
-	rslog::info_ts() << "image crc32: " << image_crc32_str << std::endl;
+	RS_INFO << "image crc32: " << image_crc32_str << std::endl;
 
 	switch (image_crc32)
 	{
@@ -390,7 +396,7 @@ void PatchOriginalCode()
 			PatchOriginalCode_6ea6d1ba();
 			break;
 		default:
-			rslog::error_ts() << "Unknown game version" << std::endl;
+			RS_ERROR << "Unknown game version" << std::endl;
 			break;
 	}
 }
@@ -421,14 +427,14 @@ std::vector<unsigned char> GetUntouchedVirtualProtectBytes(unsigned numBytes)
 		char crc32_str[16] = { 0 };
 		snprintf(crc32_str, 15, "0x%08x", crc32);
 
-		rslog::info_ts() << "Loaded ntdll.dll to memory: " << (ntDllFileContents.size() / 1024) << " kB, crc32: " << crc32_str << std::endl;
+		RS_INFO << "Loaded ntdll.dll to memory: " << (ntDllFileContents.size() / 1024) << " kB, crc32: " << crc32_str << std::endl;
 	}
 
 	// DOS header
 	auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(ntDllFileContents.data());
 	if (dos->e_magic != IMAGE_DOS_SIGNATURE)
 	{
-		rslog::error_ts() << "  invalid header magic" << std::endl;
+		RS_ERROR << "  invalid header magic" << std::endl;
 		return {};
 	}
 
@@ -436,7 +442,7 @@ std::vector<unsigned char> GetUntouchedVirtualProtectBytes(unsigned numBytes)
 	auto* nt = reinterpret_cast<IMAGE_NT_HEADERS32*>(ntDllFileContents.data() + dos->e_lfanew);
 	if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC)
 	{
-		rslog::error_ts() << "  invalid header signature" << std::endl;
+		RS_ERROR << "  invalid header signature" << std::endl;
 		return {};
 	}
 
@@ -460,7 +466,7 @@ std::vector<unsigned char> GetUntouchedVirtualProtectBytes(unsigned numBytes)
 	const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
 	if (!dir.VirtualAddress)
 	{
-		rslog::error_ts() << "  invalid header directory virtual address" << std::endl;
+		RS_ERROR << "  invalid header directory virtual address" << std::endl;
 		return {};
 	}
 
@@ -476,14 +482,14 @@ std::vector<unsigned char> GetUntouchedVirtualProtectBytes(unsigned numBytes)
 		if (std::strcmp(name, fnName) != 0)
 			continue;
 
-		rslog::info_ts() << "  found " << fnName << std::endl;
+		RS_INFO << "  found " << fnName << std::endl;
 
 		DWORD rva = functions[ordinals[i]];
 		size_t offset = rvaToOffset(rva);
 
 		if (offset + numBytes > ntDllFileContents.size())
 		{
-			rslog::error_ts() << "  invalid function offset; not enough bytes present" << std::endl;
+			RS_ERROR << "  invalid function offset; not enough bytes present" << std::endl;
 			return {};
 		}
 
@@ -494,6 +500,6 @@ std::vector<unsigned char> GetUntouchedVirtualProtectBytes(unsigned numBytes)
 		return result;
 	}
 
-	rslog::error_ts() << "  could not find function " << fnName << std::endl;
+	RS_ERROR << "  could not find function " << fnName << std::endl;
 	return {};
 }

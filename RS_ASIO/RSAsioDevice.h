@@ -81,6 +81,7 @@ public:
 	RSAsioEndpoint(const RSAsioEndpoint&) = delete;
 	RSAsioEndpoint(RSAsioEndpoint&&) = delete;
 	virtual ~RSAsioEndpoint();
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void**) override;
 
 	virtual HRESULT STDMETHODCALLTYPE GetDataFlow(EDataFlow *pDataFlow);
 

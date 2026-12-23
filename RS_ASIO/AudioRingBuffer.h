@@ -117,7 +117,15 @@ public:
 
 	void EndRead() { m_readFrame.store(m_cursor, std::memory_order_release); }
 
-	bool ReadNext(float& left, float& right)
+	const float* ReadSpan(uint32_t& frames)
+    {
+        const auto pos = m_cursor & (m_capacityFrames-1);
+        frames = (std::min)(frames, (std::min)(m_end-m_cursor,m_capacityFrames-pos));
+        m_cursor += frames;
+        return m_data.data()+2*pos;
+    }
+
+    bool ReadNext(float& left, float& right)
 	{
 		if (m_cursor == m_end)
 		{

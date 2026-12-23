@@ -97,7 +97,7 @@ HRESULT STDMETHODCALLTYPE DebugWrapperAudioClient<TBase>::GetStreamLatency(REFER
 
 	if (SUCCEEDED(hr))
 	{
-		RS_DEBUG_LOG << "  latency: " << std::dec << RefTimeToMilisecs(*phnsLatency) << "ms" << std::endl;
+		RS_DEBUG_LOG << "  latency: " << std::dec << (*phnsLatency / 10000.0) << "ms" << std::endl;
 	}
 
 	return hr;

@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "ScopedInterface.h"
 #include "RSBaseDeviceEnum.h"
 
 RSBaseDeviceEnum::RSBaseDeviceEnum()
@@ -14,13 +15,13 @@ RSBaseDeviceEnum::~RSBaseDeviceEnum()
 
 HRESULT STDMETHODCALLTYPE RSBaseDeviceEnum::EnumAudioEndpoints(EDataFlow dataFlow, DWORD dwStateMask, IMMDeviceCollection **ppDevices)
 {
-	if (m_DeviceListNeedsUpdate)
-		UpdateAvailableDevices();
+	if (!ppDevices) return E_POINTER;
+    *ppDevices=nullptr;
+    if (dataFlow!=eRender && dataFlow!=eCapture && dataFlow!=eAll) return E_INVALIDARG;
+    try {
+    if (m_DeviceListNeedsUpdate) UpdateAvailableDevices();
 
-	if (!ppDevices)
-		return E_POINTER;
-
-	RSDeviceCollection* newCollection = new RSDeviceCollection();
+	ScopedInterface<RSDeviceCollection> newCollection(new RSDeviceCollection());
 	if (dataFlow == eRender || dataFlow == eAll)
 		newCollection->UpdateDevicesFromCollection(m_RenderDevices, false);
 	if (dataFlow == eCapture || dataFlow == eAll)
@@ -33,7 +34,8 @@ HRESULT STDMETHODCALLTYPE RSBaseDeviceEnum::EnumAudioEndpoints(EDataFlow dataFlo
 				return true;
 			return (devState & dwStateMask) == 0;
 		});
-	*ppDevices = newCollection;
+	*ppDevices = newCollection.release();
+    } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
 
 	return S_OK;
 }

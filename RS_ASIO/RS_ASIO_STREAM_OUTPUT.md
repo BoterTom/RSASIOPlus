@@ -6,6 +6,8 @@ The target includes one Windows period and a reserve for FIR lookahead, ASIO cal
 
 During the first 45 seconds of each endpoint session, a continuous shortage raises the reserve once. After three stable seconds the reserve can decrease by about 1 ms every three seconds. A gap during gameplay requires 12 stable seconds before the first decrease and five seconds between further reductions. The clock controller moves the actual queue toward this target gradually. Logged depths describe software buffering, not input-to-speaker latency. Reconnection only covers Windows output.
 
-After startup, repeated near-empty buffers can add 0.5 ms of reserve before an underrun occurs. With AutoReconnect=1, Device=default follows the Windows default output.
+In adaptive mode, the endpoint starts with up to 1.5 Windows audio periods of data. The fill level can grow after late wakeups. The software reserve includes FIR lookahead. At 48 kHz the 81-tap clock correction filter contributes 40 frames, or 0.83 ms.
+
+After startup, three near-empty readings in a one-second window can add 0.25 ms of reserve. A playback gap raises the reserve by 0.5 ms. With AutoReconnect=1, Device=default follows the Windows default output.
 
 For session statistics, set EnableLogging=1 and EnableDebug=1 in [Config] and Statistics=1 in [Stream.Output]. Leave EnableDebug=0 during normal play.

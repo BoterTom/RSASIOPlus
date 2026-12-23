@@ -3,6 +3,7 @@
 #include <cmath>
 
 #include "AsioSharedHost.h"
+#include "AudioStrings.h"
 
 
 typedef HRESULT(STDAPICALLTYPE * fnPtrDllGetClassObject)(REFCLSID rClsID, REFIID riid, void **pv);
@@ -14,7 +15,7 @@ AsioSharedHost::AsioSharedHost(const CLSID& clsid, const std::string& asioDllPat
 	, m_Trampoline_bufferSwitchTimeInfo(*this, &AsioSharedHost::AsioCalback_bufferSwitchTimeInfo)
 	, m_AsioDllPath(asioDllPath)
 {
-	rslog::info_ts() << "Creating AsioSharedHost - dll: " << m_AsioDllPath << std::endl;
+	RS_INFO << "Creating AsioSharedHost - dll: " << m_AsioDllPath << std::endl;
 
 	m_AsioCallbacks.bufferSwitch = m_Trampoline_bufferSwitch.GetFuncPtr();
 	m_AsioCallbacks.sampleRateDidChange = m_Trampoline_sampleRateDidChange.GetFuncPtr();
@@ -23,14 +24,17 @@ AsioSharedHost::AsioSharedHost(const CLSID& clsid, const std::string& asioDllPat
 
 	memset(&m_CurrentWaveFormat, 0, sizeof(m_CurrentWaveFormat));
 
-	m_Module = LoadLibraryA(asioDllPath.c_str());
+	m_clsid=clsid;
+    if (!m_AsioCallbacks.bufferSwitch || !m_AsioCallbacks.sampleRateDidChange ||
+        !m_AsioCallbacks.asioMessage || !m_AsioCallbacks.bufferSwitchTimeInfo) return;
+    m_Module=LoadLibraryW(AudioWide(asioDllPath).c_str());
 	if (m_Module)
 	{
 		fnPtrDllGetClassObject fn = (fnPtrDllGetClassObject)GetProcAddress(m_Module, "DllGetClassObject");
 
 		if (!fn)
 		{
-			rslog::error_ts() << "Failed to GetProcAddress for DllGetClassObject() in ASIO driver "
+			RS_ERROR << "Failed to GetProcAddress for DllGetClassObject() in ASIO driver "
 				<< m_AsioDllPath << std::endl << "\tBad ASIO driver?" << std::endl;
 				
 			return;
@@ -46,8 +50,8 @@ AsioSharedHost::AsioSharedHost(const CLSID& clsid, const std::string& asioDllPat
 
 			if (SUCCEEDED(hr) && m_Driver)
 			{
-				HMODULE hModule = GetModuleHandle(nullptr);
-				if (m_Driver->init((void*)hModule) == ASIOFalse)
+				HWND window = GetGameWindow();
+				if (m_Driver->init(window) == ASIOFalse)
 				{
 					DisplayCurrentError();
 					m_Driver->Release();
@@ -56,14 +60,14 @@ AsioSharedHost::AsioSharedHost(const CLSID& clsid, const std::string& asioDllPat
 			}
 			else
 			{
-				rslog::error_ts() << "Failed to create instance of ASIO driver " << clsid << " "
+				RS_ERROR << "Failed to create instance of ASIO driver " << clsid << " "
 					<< m_AsioDllPath << std::endl << "\tBad ASIO driver?" << std::endl;
 				return;
 			}
 		}
 		else
 		{
-			rslog::error_ts() << "Failed to get class factory " << clsid << " from ASIO driver "
+			RS_ERROR << "Failed to get class factory " << clsid << " from ASIO driver "
 				<< m_AsioDllPath << std::endl << "\tBad ASIO driver?" << std::endl;
 			return;
 		}
@@ -76,7 +80,7 @@ AsioSharedHost::AsioSharedHost(const CLSID& clsid, const std::string& asioDllPat
 		m_AsioDllIsAsio4all = (pathLowercase.find("asio4all.dll") != std::string::npos);
 		if (m_AsioDllIsAsio4all)
 		{
-			rslog::info_ts() << "  info: asio4all detected" << std::endl;
+			RS_INFO << "  info: asio4all detected" << std::endl;
 		}
 	}
 
@@ -126,19 +130,19 @@ AsioSharedHost::AsioSharedHost(const CLSID& clsid, const std::string& asioDllPat
 			m_DriverName = tmpName;
 
 			// display channel information
-			rslog::info_ts() << "  ASIO input channels info:" << std::endl;
+			RS_INFO << "  ASIO input channels info:" << std::endl;
 			for (size_t i = 0; i < m_AsioInChannelInfo.size(); ++i)
 			{
 				auto& ci = m_AsioInChannelInfo[i];
 			ci.name[sizeof(ci.name)-1] = 0;
-				rslog::info_ts() << "    " << i << " - active: " << ci.isActive << ", channel: " << ci.channel << ", group: " << ci.channelGroup << ", isInput: " << ci.isInput << ", type: " << ci.type << ", name: " << ci.name << std::endl;
+				RS_INFO << "    " << i << " - active: " << ci.isActive << ", channel: " << ci.channel << ", group: " << ci.channelGroup << ", isInput: " << ci.isInput << ", type: " << ci.type << ", name: " << ci.name << std::endl;
 			}
-			rslog::info_ts() << "  ASIO output channels info:" << std::endl;
+			RS_INFO << "  ASIO output channels info:" << std::endl;
 			for (size_t i = 0; i < m_AsioOutChannelInfo.size(); ++i)
 			{
 				auto& ci = m_AsioOutChannelInfo[i];
 			ci.name[sizeof(ci.name)-1] = 0;
-				rslog::info_ts() << "    " << i << " - active: " << ci.isActive << ", channel: " << ci.channel << ", group: " << ci.channelGroup << ", isInput: " << ci.isInput << ", type: " << ci.type << ", name: " << ci.name << std::endl;
+				RS_INFO << "    " << i << " - active: " << ci.isActive << ", channel: " << ci.channel << ", group: " << ci.channelGroup << ", isInput: " << ci.isInput << ", type: " << ci.type << ", name: " << ci.name << std::endl;
 			}
 		}
 
@@ -156,7 +160,7 @@ AsioSharedHost::AsioSharedHost(const CLSID& clsid, const std::string& asioDllPat
 
 AsioSharedHost::~AsioSharedHost()
 {
-	rslog::info_ts() << "Destroying AsioSharedHost - dll: " << m_AsioDllPath << std::endl;
+	RS_INFO << "Destroying AsioSharedHost - dll: " << m_AsioDllPath << std::endl;
 
 	if (m_Driver)
 	{
@@ -174,7 +178,7 @@ AsioSharedHost::~AsioSharedHost()
 
 bool AsioSharedHost::IsValid() const
 {
-	return m_Driver != nullptr;
+	return m_Driver != nullptr && !m_invalid.load(std::memory_order_acquire);
 }
 
 // Interfaces that are locked to 44.1 kHz can still be used by running the game
@@ -185,13 +189,13 @@ static void LogGameSampleRateHint(IAsioDriver* driver, const DWORD rate)
 	if (logged || rate != 48000 || driver->canSampleRate(44100.0) != ASE_OK)
 		return;
 	logged = true;
-		rslog::error_ts() << "  could not use 48000 Hz, but the driver reports 44100 Hz support;"
+		RS_ERROR << "  could not use 48000 Hz, but the driver reports 44100 Hz support;"
 		" set GameSampleRate44100=true under [Config] in RS_ASIO.ini" << std::endl;
 }
 
 ASIOError AsioSharedHost::SetSamplerate(const DWORD rate)
 {
-	std::lock_guard<std::mutex> lifecycleGuard(m_StartStopMutex);
+	std::lock_guard<std::recursive_mutex> lifecycleGuard(m_StartStopMutex);
 	if (!IsValid())
 		return ASE_NotPresent;
 
@@ -210,7 +214,7 @@ ASIOError AsioSharedHost::SetSamplerate(const DWORD rate)
 		{
 			if (currentRate != rate)
 			{
-				rslog::info_ts() << std::dec << "  ResamplingMode=Always; keeping current driver rate " << currentRate << " Hz with resampling" << std::endl;
+				RS_INFO << std::dec << "  ResamplingMode=Always; keeping current driver rate " << currentRate << " Hz with resampling" << std::endl;
 			}
 			targetRate = currentRate;
 		}
@@ -219,7 +223,7 @@ ASIOError AsioSharedHost::SetSamplerate(const DWORD rate)
 	{
 		if (currentRate > 0 && m_Driver->canSampleRate((ASIOSampleRate)currentRate) == ASE_OK)
 		{
-			rslog::info_ts() << std::dec << "  Driver does not support " << rate << " Hz; falling back to current driver rate " << currentRate << " Hz with resampling" << std::endl;
+			RS_INFO << std::dec << "  Driver does not support " << rate << " Hz; falling back to current driver rate " << currentRate << " Hz with resampling" << std::endl;
 			targetRate = currentRate;
 		}
 	}
@@ -234,13 +238,13 @@ ASIOError AsioSharedHost::SetSamplerate(const DWORD rate)
 	{
 		const ASIOSampleRate targetSampleRate = (ASIOSampleRate)targetRate;
 
-		rslog::info_ts() << std::dec << "  Switching sample rate from " << currentRate << " to " << targetRate << "..." << std::endl;
+		RS_INFO << std::dec << "  Switching sample rate from " << currentRate << " to " << targetRate << "..." << std::endl;
 		if (m_Driver->setSampleRate(targetSampleRate) != ASE_OK)
 		{
 			DisplayCurrentError();
 			if (m_ResamplingMode != ResamplingMode_Disabled && currentRate > 0)
 			{
-				rslog::info_ts() << "  Failed to set " << targetRate << " Hz; keeping current driver rate " << currentRate << " Hz with resampling..." << std::endl;
+				RS_INFO << "  Failed to set " << targetRate << " Hz; keeping current driver rate " << currentRate << " Hz with resampling..." << std::endl;
 				m_AsioSampleRate = currentRate;
 				return ASE_OK;
 			}
@@ -272,8 +276,8 @@ ASIOError AsioSharedHost::SetSamplerate(const DWORD rate)
 
 ASIOError AsioSharedHost::Setup(const WAVEFORMATEX& format, const DWORD bufferDurationFrames)
 {
-	std::lock_guard<std::mutex> lifecycleGuard(m_StartStopMutex);
-	rslog::info_ts() << __FUNCTION__ << " - startCount: " << m_StartCount << std::endl;
+	std::lock_guard<std::recursive_mutex> lifecycleGuard(m_StartStopMutex);
+	RS_INFO << __FUNCTION__ << " - startCount: " << m_StartCount << std::endl;
 
 	if (!IsValid())
 		return ASE_NotPresent;
@@ -283,36 +287,18 @@ ASIOError AsioSharedHost::Setup(const WAVEFORMATEX& format, const DWORD bufferDu
 		if (format.nSamplesPerSec != m_CurrentWaveFormat.Format.nSamplesPerSec ||
 			format.wFormatTag != m_CurrentWaveFormat.Format.wFormatTag)
 		{
-			rslog::error_ts() << "  wave format is different from a previous call to Setup()." << std::endl;
+			RS_ERROR << "  wave format is different from a previous call to Setup()." << std::endl;
 			return ASE_InvalidMode;
 		}
 
 		if (bufferDurationFrames != m_NumBufferFrames)
 		{
-			rslog::error_ts() << "  buffer duration is different from a previous call to Setup()." << std::endl;
+			RS_ERROR << "  buffer duration is different from a previous call to Setup()." << std::endl;
 			return ASE_InvalidMode;
 		}
 	}
 	else
 	{
-		// make sure all channels are using a supported format for now
-		if (m_AsioInChannelInfo.size())
-		{
-			if (!IsWaveFormatSupported(format, false, 0, m_AsioInChannelInfo.size()))
-			{
-				rslog::error_ts() << "  wave format not supported on inputs." << std::endl;
-				return ASE_HWMalfunction;
-			}
-		}
-		if (m_AsioOutChannelInfo.size())
-		{
-			if (!IsWaveFormatSupported(format, true, 0, m_AsioOutChannelInfo.size()))
-			{
-				rslog::error_ts() << "  wave format not supported on outputs." << std::endl;
-				return ASE_HWMalfunction;
-			}
-		}
-
 		// Ensure ASIO sample rate is correct
 		ASIOSampleRate asioSampleRate;
 		if (m_Driver->getSampleRate(&asioSampleRate) != ASE_OK || !(asioSampleRate >= 8000 && asioSampleRate <= 384000))
@@ -324,18 +310,18 @@ ASIOError AsioSharedHost::Setup(const WAVEFORMATEX& format, const DWORD bufferDu
 		const DWORD expectedAsioRate = m_AsioSampleRate ? m_AsioSampleRate.load() : format.nSamplesPerSec;
 		if (actualAsioRate != expectedAsioRate && actualAsioRate != format.nSamplesPerSec)
 		{
-			rslog::error_ts() << std::dec << "  Current sample rate is " << actualAsioRate << " which is not the expected " << expectedAsioRate << std::endl;
+			RS_ERROR << std::dec << "  Current sample rate is " << actualAsioRate << " which is not the expected " << expectedAsioRate << std::endl;
 			return ASE_InvalidMode;
 		}
 		m_AsioSampleRate = actualAsioRate;
 		if (m_AsioSampleRate != format.nSamplesPerSec)
 		{
-			rslog::info_ts() << std::dec << "  ASIO running at " << m_AsioSampleRate << " Hz (host format is " << format.nSamplesPerSec << " Hz - real-time resampling enabled)" << std::endl;
+			RS_INFO << std::dec << "  ASIO running at " << m_AsioSampleRate << " Hz (host format is " << format.nSamplesPerSec << " Hz - real-time resampling enabled)" << std::endl;
 		}
 
 		// check if driver wants to be notified about output being ready
 		m_PostOutputReady = (m_Driver->outputReady() == ASE_OK);
-		rslog::info_ts() << "  post output ready: " << m_PostOutputReady << std::endl;
+		RS_INFO << "  post output ready: " << m_PostOutputReady << std::endl;
 
 		// get buffer info
 		long minAsioBufferFrames = 0;
@@ -348,37 +334,38 @@ ASIOError AsioSharedHost::Setup(const WAVEFORMATEX& format, const DWORD bufferDu
 			return ASE_HWMalfunction;
 		}
 
-		rslog::info_ts() << std::dec << "  ASIOBufferSize - min: " << minAsioBufferFrames << " max: " << maxAsioBufferFrames << " preferred: " << preferredAsioBufferFrames << " granularity: " << asioBufferGranularity << std::endl;
+		RS_INFO << std::dec << "  ASIOBufferSize - min: " << minAsioBufferFrames << " max: " << maxAsioBufferFrames << " preferred: " << preferredAsioBufferFrames << " granularity: " << asioBufferGranularity << std::endl;
 
 		// create the buffers
-		m_AsioBuffers.resize(m_AsioOutChannelInfo.size() + m_AsioInChannelInfo.size());
-		{
-			size_t i = 0;
-			for (unsigned outC = 0; outC < m_AsioOutChannelInfo.size(); ++outC, ++i)
-			{
-				ASIOBufferInfo& asioBuffer = m_AsioBuffers[i];
-				asioBuffer.isInput = ASIOFalse;
-				asioBuffer.channelNum = outC;
-				asioBuffer.buffers[0] = asioBuffer.buffers[1] = nullptr;
-			}
-			for (unsigned inC = 0; inC < m_AsioInChannelInfo.size(); ++inC, ++i)
-			{
-				ASIOBufferInfo& asioBuffer = m_AsioBuffers[i];
-				asioBuffer.isInput = ASIOTrue;
-				asioBuffer.channelNum = inC;
-				asioBuffer.buffers[0] = asioBuffer.buffers[1] = nullptr;
-			}
-		}
-
-		rslog::info_ts() << "  Creating ASIO buffers (" << m_AsioOutChannelInfo.size() << " out, " << m_AsioInChannelInfo.size() << " in)..." << std::endl;
-		if (m_Driver->createBuffers(m_AsioBuffers.data(), m_AsioBuffers.size(), (LONG)bufferDurationFrames, &m_AsioCallbacks) != ASE_OK)
-		{
-			rslog::error_ts() << "  Failed to create ASIO buffers" << std::endl;
-			DisplayCurrentError();
-
-			m_AsioBuffers.clear();
-			return ASE_HWMalfunction;
-		}
+        const unsigned outputs=GetNumOutputChannels(), total=outputs+GetNumInputChannels();
+        m_outputs.clear();
+        m_outputs.reserve(outputs);
+        m_AsioBuffers.reserve(total);
+        m_lookup.resize(total);
+        auto create = [&](bool selected) {
+            m_AsioBuffers.clear();
+            std::fill(m_lookup.begin(),m_lookup.end(),UINT_MAX);
+            for (unsigned i=0;i<total;++i) {
+                if (selected && !m_requested[i]) continue;
+                const bool input=i>=outputs;
+                const unsigned ch=input?i-outputs:i;
+                const auto& info=input?m_AsioInChannelInfo[ch]:m_AsioOutChannelInfo[ch];
+                if (!GetAsioSampleTypeNumBytes(info.type)) continue;
+                m_lookup[i]=unsigned(m_AsioBuffers.size());
+                m_AsioBuffers.push_back({input ? ASIOTrue : ASIOFalse, long(ch), {nullptr,nullptr}});
+            }
+            return !m_AsioBuffers.empty() && m_Driver->createBuffers(m_AsioBuffers.data(),
+                long(m_AsioBuffers.size()),long(bufferDurationFrames),&m_AsioCallbacks)==ASE_OK;
+        };
+        const bool selected=!m_requested.empty() && !m_AsioDllIsAsio4all;
+        if (!create(selected) && (!selected || !create(false))) {
+            DisplayCurrentError();
+            m_AsioBuffers.clear();
+            return ASE_HWMalfunction;
+        }
+        for (auto& b : m_AsioBuffers)
+            if (!b.isInput) m_outputs.push_back({&b, size_t(bufferDurationFrames)*GetAsioSampleTypeNumBytes(m_AsioOutChannelInfo[b.channelNum].type)});
+        RS_INFO << "  Active ASIO buffers: " << m_outputs.size() << " out, " << m_AsioBuffers.size()-m_outputs.size() << " in" << std::endl;
 
 		for (const auto& buf : m_AsioBuffers)
 		{
@@ -395,7 +382,10 @@ ASIOError AsioSharedHost::Setup(const WAVEFORMATEX& format, const DWORD bufferDu
 		else
 			m_CurrentWaveFormat.Format = format;
 
-		m_IsSetup = true;
+		long latency=0, outputLatency=0;
+        m_inputLatency = m_Driver->getLatencies(&latency,&outputLatency)==ASE_OK && latency>0 ?
+            unsigned(latency) : unsigned(bufferDurationFrames);
+        m_IsSetup = true;
 	}
 
 	return ASE_OK;
@@ -403,7 +393,7 @@ ASIOError AsioSharedHost::Setup(const WAVEFORMATEX& format, const DWORD bufferDu
 
 void AsioSharedHost::Reset()
 {
-	std::lock_guard<std::mutex> lifecycleGuard(m_StartStopMutex);
+	std::lock_guard<std::recursive_mutex> lifecycleGuard(m_StartStopMutex);
 	if (!m_IsSetup && !m_SampleRateRestore) return;
 
 	if (m_StartCount.exchange(0, std::memory_order_acq_rel) > 0 && m_Driver->stop() != ASE_OK)
@@ -421,7 +411,7 @@ void AsioSharedHost::Reset()
 	if (m_rateChanged.exchange(false)) m_SampleRateRestore.reset();
 	if (m_SampleRateRestore.has_value())
 	{
-		rslog::info_ts() << "Restoring previously set sample rate" << std::endl;
+		RS_INFO << "Restoring previously set sample rate" << std::endl;
 		if (m_Driver->setSampleRate(m_SampleRateRestore.value()) != ASE_OK)
 		{
 			DisplayCurrentError();
@@ -434,23 +424,23 @@ void AsioSharedHost::Reset()
 
 ASIOError AsioSharedHost::Start()
 {
-	std::lock_guard<std::mutex> lifecycleGuard(m_StartStopMutex);
-	rslog::info_ts() << __FUNCTION__ << " - enter startCount: " << m_StartCount << std::endl;
+	std::lock_guard<std::recursive_mutex> lifecycleGuard(m_StartStopMutex);
+	RS_INFO << __FUNCTION__ << " - enter startCount: " << m_StartCount << std::endl;
 
 	if (!IsValid() || !m_IsSetup)
 		return ASE_NotPresent;
 
 	if (m_StartCount.load(std::memory_order_relaxed) == 0)
 	{
-		if (m_debug) m_timing = {};
+		if (m_debug) { m_timing = {}; m_timing.Init(); }
 		// Publish the started state before the driver can issue its first callback.
 		// Roll it back if the driver refuses to start.
 		++m_StartCount;
-		rslog::info_ts() << "  Starting ASIO stream..." << std::endl;
+		RS_INFO << "  Starting ASIO stream..." << std::endl;
 		if (m_Driver->start() != ASE_OK)
 		{
 			--m_StartCount;
-			rslog::error_ts() << "  Failed to start ASIO stream" << std::endl;
+			RS_ERROR << "  Failed to start ASIO stream" << std::endl;
 			DisplayCurrentError();
 			return ASE_HWMalfunction;
 		}
@@ -458,49 +448,46 @@ ASIOError AsioSharedHost::Start()
 	else
 		++m_StartCount;
 
-	rslog::info_ts() << __FUNCTION__ << " - leave startCount: " << m_StartCount << std::endl;
+	RS_INFO << __FUNCTION__ << " - leave startCount: " << m_StartCount << std::endl;
 
 	return ASE_OK;
 }
 
 void AsioSharedHost::Stop()
 {
-	std::lock_guard<std::mutex> lifecycleGuard(m_StartStopMutex);
+	std::lock_guard<std::recursive_mutex> lifecycleGuard(m_StartStopMutex);
 
-	rslog::info_ts() << __FUNCTION__ << " - enter startCount: " << m_StartCount << std::endl;
+	RS_INFO << __FUNCTION__ << " - enter startCount: " << m_StartCount << std::endl;
 
 	if (m_StartCount == 0)
 	{
-		rslog::error_ts() << __FUNCTION__ << " - too many stop calls!" << std::endl;
+		RS_ERROR << __FUNCTION__ << " - too many stop calls!" << std::endl;
 		return;
 	}
 	if (--m_StartCount == 0)
 	{
-		rslog::info_ts() << __FUNCTION__ << " - stopping ASIO stream" << std::endl;
+		RS_INFO << __FUNCTION__ << " - stopping ASIO stream" << std::endl;
 		if (m_Driver->stop() != ASE_OK)
 		{
-			rslog::error_ts() << "  Failed to stop ASIO stream" << std::endl;
+			RS_ERROR << "  Failed to stop ASIO stream" << std::endl;
 			DisplayCurrentError();
 		}
-		if (m_debug)
-		{
-			std::lock_guard<std::mutex> lock(m_AsioMutex);
+        while (m_readers.load()!=0) std::this_thread::yield();
+        if (m_debug) {
+            std::lock_guard<std::mutex> lock(m_AsioMutex);
 			LARGE_INTEGER freq{};
 			if (m_timing.count && QueryPerformanceFrequency(&freq))
 			{
 				const double us = 1e6 / freq.QuadPart;
-				rslog::info_ts() << "ASIO callback avg/max " << m_timing.ticks * us / m_timing.count
-					<< "/" << m_timing.longest * us << " us, blocks " << m_timing.count << std::endl;
+				RS_INFO << "ASIO callback avg/max " << m_timing.ticks * us / m_timing.count
+					<< "/" << m_timing.longest * us << " us, blocks " << m_timing.count << ", p50/95/99/99.9 us (cap 2100) " << m_timing.Quantile(500) << "/" << m_timing.Quantile(950) << "/" << m_timing.Quantile(990) << "/" << m_timing.Quantile(999) << std::endl;
 			}
 		}
 	}
 
 
-	rslog::info_ts() << __FUNCTION__ << " - leave startCount: " << m_StartCount << std::endl;
-	const uint64_t dropped = m_debug ? m_DroppedBufferSwitches.exchange(0, std::memory_order_relaxed) : 0;
-	if (dropped > 0)
-		rslog::info_ts() << m_DriverName << " skipped " << dropped
-			<< " ASIO callbacks while the host was stopping or updating" << std::endl;
+	RS_INFO << __FUNCTION__ << " - leave startCount: " << m_StartCount << std::endl;
+
 }
 
 bool AsioSharedHost::GetPreferredBufferSize(DWORD& outBufferSizeFrames) const
@@ -548,7 +535,7 @@ bool AsioSharedHost::ClampBufferSizeToLimits(DWORD& inOutBufferSizeFrames) const
 		return false;
 	}
 
-	if (minAsioBufferFrames < 0 || maxAsioBufferFrames < 0 || minAsioBufferFrames > maxAsioBufferFrames)
+	if (minAsioBufferFrames<=0 || maxAsioBufferFrames<minAsioBufferFrames || asioBufferGranularity< -1)
 	{
 		return false;
 	}
@@ -557,7 +544,9 @@ bool AsioSharedHost::ClampBufferSizeToLimits(DWORD& inOutBufferSizeFrames) const
 	const uint64_t maximum = (uint64_t)maxAsioBufferFrames;
 	uint64_t requested = (std::max)(minimum, (std::min)(maximum, (uint64_t)inOutBufferSizeFrames));
 
-	if (asioBufferGranularity > 1)
+	if (!asioBufferGranularity && minAsioBufferFrames==maxAsioBufferFrames)
+        requested=minimum;
+    else if (asioBufferGranularity > 1)
 	{
 		const uint64_t step = (uint64_t)asioBufferGranularity;
 		const uint64_t offset = requested - minimum;
@@ -583,18 +572,43 @@ bool AsioSharedHost::ClampBufferSizeToLimits(DWORD& inOutBufferSizeFrames) const
 	return requested >= minimum && requested <= maximum;
 }
 
+void AsioSharedHost::RequestChannels(bool output,unsigned base,unsigned count)
+{
+    const unsigned limit=output?GetNumOutputChannels():GetNumInputChannels();
+    if (base>=limit) return;
+    m_requested.resize(GetNumOutputChannels()+GetNumInputChannels());
+    const auto offset=(output?0:GetNumOutputChannels())+base;
+    std::fill_n(m_requested.begin()+offset,(std::min)(count,limit-base),1);
+}
+
+// Only control threads wait. Two plans keep the callback independent of device
+// enumeration, and make removal allocation-free even during teardown.
+void AsioSharedHost::Publish(unsigned next)
+{
+    m_currentPlan.store(next);
+    while (m_readers.load()!=0) std::this_thread::yield();
+}
+
 void AsioSharedHost::AddBufferSwitchListener(IAsioBufferSwitchListener* listener)
 {
-	std::lock_guard<std::mutex> guard(m_AsioMutex);
-	m_AsioBufferListeners.emplace(listener);
+    std::lock_guard<std::mutex> guard(m_AsioMutex);
+    const auto index=m_currentPlan.load();
+    auto& next=m_plans[index^1];
+    next=m_plans[index];
+    next.insert(listener->IsCapture()?next.begin():next.end(),listener);
+    Publish(index^1);
 }
 
 void AsioSharedHost::RemoveBufferSwitchListener(IAsioBufferSwitchListener* listener)
 {
-	std::lock_guard<std::mutex> guard(m_AsioMutex);
-	auto it = m_AsioBufferListeners.find(listener);
-	if (it != m_AsioBufferListeners.end())
-		m_AsioBufferListeners.erase(it);
+    std::lock_guard<std::mutex> guard(m_AsioMutex);
+    const auto index=m_currentPlan.load();
+    const auto& current=m_plans[index];
+    if (std::find(current.begin(),current.end(),listener)==current.end()) return;
+    auto& next=m_plans[index^1];
+    next.clear();
+    for (auto p : current) if (p!=listener) next.push_back(p);
+    Publish(index^1);
 }
 
 bool AsioSharedHost::IsWaveFormatSupported(const WAVEFORMATEX& format, bool output, unsigned firstAsioChannel, unsigned numAsioChannels) const
@@ -607,14 +621,14 @@ bool AsioSharedHost::IsWaveFormatSupported(const WAVEFORMATEX& format, bool outp
 	if (m_Driver->getChannels(&numInputChannels, &numOutputChannels) != ASE_OK ||
 		numInputChannels < 0 || numOutputChannels < 0 || numInputChannels > 65535 || numOutputChannels > 65535)
 	{
-		rslog::error_ts() << "  ASIO: failed to obtain number of channels" << std::endl;
+		RS_ERROR << "  ASIO: failed to obtain number of channels" << std::endl;
 		return false;
 	}
 
 	// basic format checks
 	if (format.wFormatTag != WAVE_FORMAT_PCM && format.wFormatTag != WAVE_FORMAT_IEEE_FLOAT && format.wFormatTag != WAVE_FORMAT_EXTENSIBLE)
 	{
-		rslog::error_ts() << "  unknown wFormatTag: " << format.wFormatTag << std::endl;
+		RS_ERROR << "  unknown wFormatTag: " << format.wFormatTag << std::endl;
 		return false;
 	}
 
@@ -626,19 +640,19 @@ bool AsioSharedHost::IsWaveFormatSupported(const WAVEFORMATEX& format, bool outp
 
 	if (maxUsedChannel > maxChannels)
 	{
-		rslog::info_ts() << "  WARNING: max requested channel " << maxUsedChannel << " is beyond the max asio channels available " << maxChannels << std::endl;
+		RS_INFO << "  WARNING: max requested channel " << maxUsedChannel << " is beyond the max asio channels available " << maxChannels << std::endl;
 	}
 
 	if (actualNumAsioChannels <= 0 || !format.nChannels || format.nChannels > 2)
 	{
-		rslog::error_ts() << "  no valid channels" << std::endl;
+		RS_ERROR << "  no valid channels" << std::endl;
 		return false;
 	}
 
 	// check sample rate
 	if (format.nSamplesPerSec < 8000 || format.nSamplesPerSec > 384000)
 	{
-		rslog::error_ts() << "  invalid sample rate: " << format.nSamplesPerSec << std::endl;
+		RS_ERROR << "  invalid sample rate: " << format.nSamplesPerSec << std::endl;
 		return false;
 	}
 	if (m_ResamplingMode == ResamplingMode_Always)
@@ -649,12 +663,12 @@ bool AsioSharedHost::IsWaveFormatSupported(const WAVEFORMATEX& format, bool outp
 			const DWORD currentRate = (DWORD)std::lround(currentAsioRate);
 			if (currentRate != format.nSamplesPerSec)
 			{
-				rslog::info_ts() << "  ResamplingMode=Always; " << currentRate << " Hz resampling will be used for requested " << format.nSamplesPerSec << " Hz" << std::endl;
+				RS_INFO << "  ResamplingMode=Always; " << currentRate << " Hz resampling will be used for requested " << format.nSamplesPerSec << " Hz" << std::endl;
 			}
 		}
 		else if (m_Driver->canSampleRate((ASIOSampleRate)format.nSamplesPerSec) != ASE_OK)
 		{
-			rslog::error_ts() << "  unsupported sample rate: " << format.nSamplesPerSec << std::endl;
+			RS_ERROR << "  unsupported sample rate: " << format.nSamplesPerSec << std::endl;
 			LogGameSampleRateHint(m_Driver, format.nSamplesPerSec);
 			return false;
 		}
@@ -664,11 +678,11 @@ bool AsioSharedHost::IsWaveFormatSupported(const WAVEFORMATEX& format, bool outp
 		ASIOSampleRate currentAsioRate = 0.0;
 		if (m_ResamplingMode == ResamplingMode_Auto && m_Driver->getSampleRate(&currentAsioRate) == ASE_OK && currentAsioRate > 0.0)
 		{
-			rslog::info_ts() << "  sample rate " << format.nSamplesPerSec << " Hz not natively supported by ASIO driver; " << (DWORD)std::lround(currentAsioRate) << " Hz resampling will be used" << std::endl;
+			RS_INFO << "  sample rate " << format.nSamplesPerSec << " Hz not natively supported by ASIO driver; " << (DWORD)std::lround(currentAsioRate) << " Hz resampling will be used" << std::endl;
 		}
 		else
 		{
-			rslog::error_ts() << "  unsupported sample rate: " << format.nSamplesPerSec << std::endl;
+			RS_ERROR << "  unsupported sample rate: " << format.nSamplesPerSec << std::endl;
 			LogGameSampleRateHint(m_Driver, format.nSamplesPerSec);
 			return false;
 		}
@@ -677,7 +691,7 @@ bool AsioSharedHost::IsWaveFormatSupported(const WAVEFORMATEX& format, bool outp
 	// check bit depth
 	if ((format.wBitsPerSample % 8) != 0)
 	{
-		rslog::error_ts() << "  bad wBitsPerSample: " << format.wBitsPerSample << std::endl;
+		RS_ERROR << "  bad wBitsPerSample: " << format.wBitsPerSample << std::endl;
 		return false;
 	}
 	const std::vector<ASIOChannelInfo>& channelInfo = output ? m_AsioOutChannelInfo : m_AsioInChannelInfo;
@@ -691,7 +705,7 @@ bool AsioSharedHost::IsWaveFormatSupported(const WAVEFORMATEX& format, bool outp
 	const WORD expectedBlockAlign = (format.wBitsPerSample / 8) * format.nChannels;
 	if (format.nBlockAlign != expectedBlockAlign)
 	{
-		rslog::error_ts() << "  unexpected nBlockAlign: " << format.nBlockAlign << " | expected: " << expectedBlockAlign << std::endl;
+		RS_ERROR << "  unexpected nBlockAlign: " << format.nBlockAlign << " | expected: " << expectedBlockAlign << std::endl;
 		return false;
 	}
 
@@ -699,7 +713,7 @@ bool AsioSharedHost::IsWaveFormatSupported(const WAVEFORMATEX& format, bool outp
 	const DWORD expectedBytesPerSec = format.nBlockAlign * format.nSamplesPerSec;
 	if (format.nAvgBytesPerSec != expectedBytesPerSec)
 	{
-		rslog::error_ts() << "  unexpected nAvgBytesPerSec: " << format.nAvgBytesPerSec << " | expected: " << expectedBytesPerSec << std::endl;
+		RS_ERROR << "  unexpected nAvgBytesPerSec: " << format.nAvgBytesPerSec << " | expected: " << expectedBytesPerSec << std::endl;
 		return false;
 	}
 
@@ -711,7 +725,7 @@ bool AsioSharedHost::IsWaveFormatSupported(const WAVEFORMATEX& format, bool outp
 		// format check
 		if (wfe.SubFormat != KSDATAFORMAT_SUBTYPE_PCM && wfe.SubFormat != KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)
 		{
-			rslog::info_ts() << "  compressed formats are not supported" << std::endl;
+			RS_INFO << "  compressed formats are not supported" << std::endl;
 			return false;
 		}
 
@@ -720,7 +734,7 @@ bool AsioSharedHost::IsWaveFormatSupported(const WAVEFORMATEX& format, bool outp
 		// check bit depth
 		if (wfe.Format.wBitsPerSample < wfe.Samples.wValidBitsPerSample)
 		{
-			rslog::info_ts() << "  wBitsPerSample: " << wfe.Format.wBitsPerSample << " is smaller than wValidBitsPerSample: " << wfe.Samples.wValidBitsPerSample << std::endl;
+			RS_INFO << "  wBitsPerSample: " << wfe.Format.wBitsPerSample << " is smaller than wValidBitsPerSample: " << wfe.Samples.wValidBitsPerSample << std::endl;
 			return false;
 		}
 	}
@@ -743,7 +757,9 @@ bool AsioSharedHost::GetLatencyTime(REFERENCE_TIME& in, REFERENCE_TIME& out)
 		return false;
 
 	const DWORD asioRate = m_AsioSampleRate ? m_AsioSampleRate.load() : m_CurrentWaveFormat.Format.nSamplesPerSec;
-	in = AudioFramesToDuration(inputLatency, asioRate);
+	if (inputLatency<0 || outputLatency<0) return false;
+    m_inputLatency.store(unsigned(inputLatency));
+    in = AudioFramesToDuration(inputLatency, asioRate);
 	out = AudioFramesToDuration(outputLatency, asioRate);
 
 	return true;
@@ -757,7 +773,7 @@ ASIOBufferInfo* AsioSharedHost::GetOutputBuffer(unsigned channel)
 	if (channel >= m_AsioOutChannelInfo.size())
 		return nullptr;
 
-	return &m_AsioBuffers[channel];
+	return m_lookup[channel]==UINT_MAX ? nullptr : &m_AsioBuffers[m_lookup[channel]];
 }
 
 ASIOBufferInfo* AsioSharedHost::GetInputBuffer(unsigned channel)
@@ -768,7 +784,8 @@ ASIOBufferInfo* AsioSharedHost::GetInputBuffer(unsigned channel)
 	if (channel >= m_AsioInChannelInfo.size())
 		return nullptr;
 
-	return &m_AsioBuffers[m_AsioOutChannelInfo.size() + channel];
+	const auto index=m_lookup[m_AsioOutChannelInfo.size()+channel];
+    return index==UINT_MAX ? nullptr : &m_AsioBuffers[index];
 }
 
 const ASIOChannelInfo* AsioSharedHost::GetOutputChannelInfo(unsigned channel) const
@@ -793,63 +810,54 @@ void AsioSharedHost::DisplayCurrentError() const
 	char err[129] = {};
 	m_Driver->getErrorMessage(err);
 
-	rslog::error_ts() << "ASIO Error: " << err << std::endl;
+	RS_ERROR << "ASIO Error: " << err << std::endl;
 }
 
-void __cdecl AsioSharedHost::AsioCalback_bufferSwitch(long doubleBufferIndex, ASIOBool directProcess)
+void AsioSharedHost::ClearOutputs(unsigned index) const
 {
-	if (unsigned(doubleBufferIndex) > 1 || !m_StartCount.load(std::memory_order_acquire)) return;
-	if (!m_AsioMutex.try_lock())
-	{
-		if (m_debug) m_DroppedBufferSwitches.fetch_add(1, std::memory_order_relaxed);
-		return;
-	}
-
-	std::lock_guard<std::mutex> guard(m_AsioMutex, std::adopt_lock);
-
-	if (m_StartCount == 0)
-		return;
-
-	LARGE_INTEGER started;
-	if (m_debug) QueryPerformanceCounter(&started);
-	// zero output
-	const size_t numOuts = m_AsioOutChannelInfo.size();
-	for (size_t i = 0; i < numOuts; ++i)
-	{
-		ASIOBufferInfo* asioBuffer = GetOutputBuffer(i);
-		if (asioBuffer)
-		{
-			const UINT32 numBufferBytes = m_NumBufferFrames * GetAsioSampleTypeNumBytes(m_AsioOutChannelInfo[i].type);
-			memset(asioBuffer->buffers[doubleBufferIndex], 0, numBufferBytes);
-		}
-	}
-
-	for (IAsioBufferSwitchListener* listener : m_AsioBufferListeners)
-	{
-		listener->OnAsioBufferSwitch((unsigned)doubleBufferIndex);
-	}
-
-	if (m_PostOutputReady)
-		m_Driver->outputReady();
-	if (m_debug)
-	{
-		LARGE_INTEGER now;
-		QueryPerformanceCounter(&now);
-		const uint64_t elapsed = now.QuadPart - started.QuadPart;
-		++m_timing.count;
-		m_timing.ticks += elapsed;
-		m_timing.longest = (std::max)(elapsed, m_timing.longest);
-	}
+    for (const auto& out:m_outputs) memset(out.buffer->buffers[index],0,out.bytes);
 }
 
-void __cdecl AsioSharedHost::AsioCalback_sampleRateDidChange(ASIOSampleRate sRate)
+void __cdecl AsioSharedHost::AsioCalback_bufferSwitch(long index, ASIOBool)
 {
-	if (m_IsSetup && std::abs(sRate - m_AsioSampleRate.load()) >= 0.5) m_rateChanged = true;
+    if (unsigned(index)>1 || !m_StartCount.load(std::memory_order_acquire)) return;
+    ++m_readers;
+    if (m_StartCount.load()) {
+        const uint64_t start=m_debug ? AudioTiming::Now() : 0;
+        const bool sync=m_resync.load(std::memory_order_relaxed) && m_resync.exchange(false);
+        bool written=false;
+        for (auto* client : m_plans[m_currentPlan.load()])
+            written |= client->OnAsioBufferSwitch(unsigned(index),sync);
+        if (!written) ClearOutputs(index);
+        if (m_PostOutputReady) m_Driver->outputReady();
+        if (m_debug) m_timing.Observe(AudioTiming::Now()-start);
+    }
+    --m_readers;
 }
 
-long __cdecl AsioSharedHost::AsioCalback_asioMessage(long selector, long value, void* message, double* opt)
+void __cdecl AsioSharedHost::AsioCalback_sampleRateDidChange(ASIOSampleRate rate)
 {
-	return selector == kAsioEngineVersion ? 1 : 0;
+    if (m_IsSetup && (!std::isfinite(rate) || std::abs(rate-m_AsioSampleRate.load())>=0.5)) {
+        m_rateChanged=true;
+        m_invalid=true; // stale formats must never run at the new device rate
+    }
+}
+
+long __cdecl AsioSharedHost::AsioCalback_asioMessage(long selector,long value,void*,double*)
+{
+    switch (selector) {
+    case kAsioSelectorSupported:
+        return value==kAsioEngineVersion || value==kAsioResyncRequest ||
+               value==kAsioLatenciesChanged || value==kAsioResetRequest;
+    case kAsioEngineVersion: return 1;
+    case kAsioResyncRequest: m_resync=true; return 1;
+    case kAsioLatenciesChanged:
+        m_inputLatency=0; // queried again by GetLatencyTime on the control thread
+        m_resync=true;
+        return 1;
+    case kAsioResetRequest: m_invalid=true; return 1;
+    default: return 0;
+    }
 }
 
 ASIOTime* __cdecl AsioSharedHost::AsioCalback_bufferSwitchTimeInfo(ASIOTime* params, long doubleBufferIndex, ASIOBool directProcess)

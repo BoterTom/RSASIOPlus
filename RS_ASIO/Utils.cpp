@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "AudioStrings.h"
 
 DEFINE_PROPERTYKEY(PKEY_Device_DeviceIdHiddenKey1, 0xb3f8fa53, 0x0004, 0x438e, 0x90, 0x03, 0x51, 0xa4, 0x6e, 0x13, 0x9b, 0xfc, 2);
 DEFINE_PROPERTYKEY(PKEY_Device_DeviceIdHiddenKey2, 0x83DA6326, 0x97A6, 0x4088, 0x94, 0x53, 0xA1, 0x92, 0x3F, 0x57, 0x3B, 0x29, 3);
@@ -47,24 +48,7 @@ LONGLONG TimeStamp::GetPerformanceFreq() const
 
 std::string ConvertWStrToStr(const std::wstring& wstr)
 {
-	if (wstr.empty()) return {};
-	typedef std::codecvt<wchar_t, char, std::mbstate_t> converter_type;
-
-	static const std::locale locale("");
-	const converter_type& converter = std::use_facet<converter_type>(locale);
-
-	std::vector<char> to(wstr.length() * converter.max_length());
-	std::mbstate_t state{};
-	const wchar_t* from_next;
-	char* to_next;
-	const converter_type::result result = converter.out(state, wstr.data(), wstr.data() + wstr.length(), from_next, &to[0], &to[0] + to.size(), to_next);
-
-	if (result == converter_type::ok or result == converter_type::noconv)
-	{
-		return std::string(&to[0], to_next);
-	}
-
-	return std::string();
+	return AudioUtf8(wstr);
 }
 
 
@@ -382,14 +366,17 @@ LONGLONG RefTimeToMilisecs(const REFERENCE_TIME& time)
 
 LONGLONG DurationToAudioFrames(const REFERENCE_TIME& time, DWORD sampleRate)
 {
-	return (time * sampleRate) / 10000000;
+	if (time <= 0 || !sampleRate) return 0;
+    const auto seconds=time/10000000;
+    if (seconds>UINT_MAX/sampleRate) return UINT_MAX;
+    return (std::min)(LONGLONG(UINT_MAX),seconds*sampleRate+((time%10000000)*sampleRate+5000000)/10000000);
 }
 
 REFERENCE_TIME AudioFramesToDuration(const LONGLONG& frames, DWORD sampleRate)
 {
 	if (sampleRate == 0)
 		return 0;
-	return (frames * 10000000) / sampleRate;
+	return (frames * 10000000 + sampleRate/2) / sampleRate;
 }
 
 bool AsioSampleTypeFromFormat(ASIOSampleType* out, WORD bitsPerSample, bool isFloat)

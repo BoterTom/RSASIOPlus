@@ -63,10 +63,13 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioCaptureClient::ReleaseBuffer(UINT32 NumFram
 		return AUDCLNT_E_OUT_OF_ORDER;
 
 	const UINT32 expectedNumFrames = m_AsioAudioClient.GetBackBufferNumFrames();
-	if (NumFramesRead != 0 && NumFramesRead != expectedNumFrames && NumFramesRead != m_AsioAudioClient.GetBufferNumFrames())
+	if (NumFramesRead != 0 && NumFramesRead != expectedNumFrames)
 		return AUDCLNT_E_INVALID_SIZE;
 
-	m_WaitingForBufferRelease = false;
+    std::lock_guard<std::mutex> lock(m_AsioAudioClient.m_bufferMutex);
+    m_repeat=NumFramesRead==0;
+    m_WaitingForBufferRelease=false;
+    if (m_repeat && m_AsioAudioClient.m_EventHandle) SetEvent(m_AsioAudioClient.m_EventHandle);
 
 	return S_OK;
 }

@@ -108,6 +108,11 @@
     <ClInclude Include="Log.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="AudioTiming.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="AudioStrings.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="ScopedInterface.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="StreamEndpoint.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="StreamFormat.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="AudioProcessing.h">
       <Filter>Header Files</Filter>
     </ClInclude>

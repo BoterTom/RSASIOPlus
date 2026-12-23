@@ -93,7 +93,8 @@ namespace
 	// and hashing the whole media (not a prefix) keeps cabinets that share their
 	// first kilobyte apart. Equal hashes are not a proof of equal media.
 	std::mutex g_CabinetCacheMutex;
-	std::map<uint64_t, std::vector<unsigned char>> g_CabinetCache;
+	using CachedIR = std::shared_ptr<const std::vector<unsigned char>>;
+    std::map<uint64_t, CachedIR> g_CabinetCache;
 	constexpr size_t kCabinetCacheMaxEntries = 128, kCacheBytes = 8 * 1024 * 1024;
 	std::deque<uint64_t> g_CabinetOrder;
 	size_t g_CabinetBytes = 0;
@@ -401,7 +402,7 @@ namespace
 		unsigned hdr[12] = {};
 		if (!SafeRead(data, hdr, sizeof(hdr)))
 		{
-			rslog::error_ts() << "CABINET_IR_RESAMPLE: media header unreadable" << std::endl;
+			RS_ERROR << "CABINET_IR_RESAMPLE: media header unreadable" << std::endl;
 			return;
 		}
 
@@ -428,7 +429,7 @@ namespace
 		const size_t maxPartCount = (size - 0x30) / sizeof(unsigned short);
 		if (partCount == 0 || partCount > maxPartCount || mediaRate < 8000 || mediaRate > 192000)
 		{
-			rslog::error_ts() << "CABINET_IR_RESAMPLE: header out of range (partCount="
+			RS_ERROR << "CABINET_IR_RESAMPLE: header out of range (partCount="
 				<< partCount << " mediaRate=" << mediaRate << " size=" << size
 				<< "); not touching media" << std::endl;
 			return;
@@ -436,7 +437,7 @@ namespace
 		const size_t payloadOffset = 0x30 + ((2u * static_cast<size_t>(partCount) + 15u) & ~static_cast<size_t>(0xF));
 		if (payloadOffset > size)
 		{
-			rslog::error_ts() << "CABINET_IR_RESAMPLE: partition table does not fit the media; "
+			RS_ERROR << "CABINET_IR_RESAMPLE: partition table does not fit the media; "
 				"not touching media" << std::endl;
 			return;
 		}
@@ -453,7 +454,7 @@ namespace
 		const unsigned channels = hdr[3];
 		if (channels == 0 || channels > 8)
 		{
-			rslog::error_ts() << "CABINET_IR_RESAMPLE: implausible channel count "
+			RS_ERROR << "CABINET_IR_RESAMPLE: implausible channel count "
 				<< channels << "; not touching media" << std::endl;
 			return;
 		}
@@ -472,7 +473,7 @@ namespace
 		if (partCount == 0 || !SafeRead(data + 0x30, partBins.data(),
 				static_cast<size_t>(partCount) * sizeof(unsigned short)))
 		{
-			rslog::error_ts() << "CABINET_IR_RESAMPLE: partition table unreadable "
+			RS_ERROR << "CABINET_IR_RESAMPLE: partition table unreadable "
 				"(partCount=" << partCount << "); not touching media" << std::endl;
 			return;
 		}
@@ -486,7 +487,7 @@ namespace
 			// The transform supports at most 128 bins (a 256-point FFT).
 			if (partBins[k] == 0 || partBins[k] > 128)
 			{
-				rslog::error_ts() << "CABINET_IR_RESAMPLE: partition " << k << " has "
+				RS_ERROR << "CABINET_IR_RESAMPLE: partition " << k << " has "
 					<< partBins[k] << " bins (supported 1..128); not touching media" << std::endl;
 				return;
 			}
@@ -505,7 +506,7 @@ namespace
 			|| binTotal != irLength
 			|| static_cast<uint64_t>(size) < requiredSize)
 		{
-			rslog::error_ts() << "CABINET_IR_RESAMPLE: header does not look sane "
+			RS_ERROR << "CABINET_IR_RESAMPLE: header does not look sane "
 				"(blockSize=" << blockSize << " fftSize=" << fftSize
 				<< " partCount=" << partCount << " irLength=" << irLength
 				<< " sum(table)=" << binTotal
@@ -541,29 +542,17 @@ namespace
 			hashMs = 1000.0 * double(hashEnd.QuadPart - hashStart.QuadPart) / perfFreq.QuadPart;
 		}
 
-		std::vector<std::vector<unsigned char>> encodedPerChannel;
-		bool fromCache = false;
-		if (haveCacheKey)
-		{
-			std::lock_guard<std::mutex> lock(g_CabinetCacheMutex);
-			auto it = g_CabinetCache.find(cacheKey);
-			if (it != g_CabinetCache.end()
-				&& it->second.size() == channelBytes * static_cast<size_t>(channels))
-			{
-				encodedPerChannel.reserve(channels);
-				for (unsigned ch = 0; ch < channels; ++ch)
-				{
-					const unsigned char* src = it->second.data()
-						+ static_cast<size_t>(ch) * channelBytes;
-					encodedPerChannel.emplace_back(src, src + channelBytes);
-				}
-				fromCache = true;
-			}
-		}
-
-		if (!fromCache)
-		{
-		encodedPerChannel.reserve(channels);
+        if (!haveCacheKey) return; // a complete backup is required for rollback
+        CachedIR packed;
+        const auto bytes=channelBytes*channels;
+        {
+            std::lock_guard<std::mutex> lock(g_CabinetCacheMutex);
+            auto it=g_CabinetCache.find(cacheKey);
+            if (it!=g_CabinetCache.end() && it->second->size()==bytes) packed=it->second;
+        }
+        const bool fromCache=!!packed;
+        if (!fromCache) {
+        auto flat=std::make_shared<std::vector<unsigned char>>(bytes);
 		for (unsigned ch = 0; ch < channels; ++ch)
 		{
 			const size_t chBase = payloadOffset + static_cast<size_t>(ch) * channelBytes;
@@ -579,12 +568,7 @@ namespace
 						continue;               // pa999c's final entry is a legitimate 0
 					const size_t kFft = kBins * 2;
 					raw.resize(kBins * 2);
-					if (!SafeRead(data + chBase + partByteOff[k], raw.data(), kBins * 8))
-					{
-						rslog::error_ts() << "CABINET_IR_RESAMPLE: partition " << k
-							<< " unreadable; aborting" << std::endl;
-						return;
-					}
+					memcpy(raw.data(),mediaCopy.data()+chBase+partByteOff[k],kBins*8);
 					std::vector<std::complex<double>> bins(kBins + 1);
 					for (size_t b = 0; b < kBins; ++b)
 						bins[b] = std::complex<double>(raw[b * 2 + 0], raw[b * 2 + 1]);
@@ -630,14 +614,14 @@ namespace
 					const double gain = 0.5 * (1.0 + std::cos(u * 3.14159265358979323846));
 					newIr[irLength - fadeLen + i] *= gain;
 				}
-				rslog::info_ts() << "CABINET_IR_RESAMPLE: resampled IR (" << originalNewLen
+				RS_INFO << "CABINET_IR_RESAMPLE: resampled IR (" << originalNewLen
 					<< " samples) exceeds the fixed media length (" << irLength
 					<< ") at engineRate=" << engineRate << "; truncated with a "
 					<< fadeLen << "-sample raised-cosine fade" << std::endl;
 			}
 
 			// --- re-encode: time-domain IR -> partitions ---
-			std::vector<unsigned char> encoded(channelBytes, 0);
+			auto* encoded=flat->data()+ch*channelBytes;
 			{
 				std::vector<double> seg;
 				std::vector<float> outRaw;
@@ -672,37 +656,26 @@ namespace
 					}
 					outRaw[1] = 0.0f;  // bin 0 imaginary part is literal zero in this format
 
-					memcpy(encoded.data() + partByteOff[k], outRaw.data(), kBins * 8);
+					memcpy(encoded + partByteOff[k], outRaw.data(), kBins * 8);
 				}
 			}
-			encodedPerChannel.push_back(std::move(encoded));
-		}
-		}
-
-		// Populate the cache from whatever we just computed, so the next swap
-		// back to this cabinet is a memcpy. Bounded so a long session cycling
-		// every cabinet cannot grow without limit; cabinets are ~26-53 KB each.
-		if (!fromCache && haveCacheKey)
-		{
-			std::vector<unsigned char> flat;
-			flat.reserve(channelBytes * static_cast<size_t>(channels));
-			for (unsigned ch = 0; ch < channels; ++ch)
-				flat.insert(flat.end(), encodedPerChannel[ch].begin(), encodedPerChannel[ch].end());
+        }
+            packed=std::move(flat);
 			std::lock_guard<std::mutex> lock(g_CabinetCacheMutex);
-			if (flat.size() <= kCacheBytes && !g_CabinetCache.count(cacheKey))
+			if (bytes <= kCacheBytes && !g_CabinetCache.count(cacheKey))
 			{
 				while (!g_CabinetOrder.empty() && (g_CabinetOrder.size() >= kCabinetCacheMaxEntries ||
-					g_CabinetBytes + flat.size() > kCacheBytes))
+					g_CabinetBytes + bytes > kCacheBytes))
 				{
 					auto oldest = g_CabinetCache.find(g_CabinetOrder.front());
-					g_CabinetBytes -= oldest->second.size();
+					g_CabinetBytes -= oldest->second->size();
 					g_CabinetCache.erase(oldest);
 					g_CabinetOrder.pop_front();
 				}
 				g_CabinetOrder.push_back(cacheKey);
-				try { g_CabinetCache.emplace(cacheKey, std::move(flat)); }
+				try { g_CabinetCache.emplace(cacheKey, packed); }
 				catch (...) { g_CabinetOrder.pop_back(); throw; }
-				g_CabinetBytes += g_CabinetCache.at(cacheKey).size();
+				g_CabinetBytes += bytes;
 			}
 		}
 
@@ -710,28 +683,19 @@ namespace
 		DWORD oldProtect = 0;
 		if (!RedirectedVirtualProtect(data, size, PAGE_READWRITE, &oldProtect))
 		{
-			rslog::error_ts() << "CABINET_IR_RESAMPLE: VirtualProtect(RW) failed; "
+			RS_ERROR << "CABINET_IR_RESAMPLE: VirtualProtect(RW) failed; "
 				"not writing" << std::endl;
 			return;
 		}
 
-		bool ok = SafeWrite(data + 2 * 4, &engineRate, sizeof(engineRate));
-		for (unsigned ch = 0; ok && ch < channels; ++ch)
-		{
-			const std::vector<unsigned char>& enc = encodedPerChannel[ch];
-			const size_t chBase = payloadOffset + static_cast<size_t>(ch) * channelBytes;
-			for (unsigned k = 0; ok && k < partCount; ++k)
-			{
-				const size_t kBytes = static_cast<size_t>(partBins[k]) * 8;
-				if (kBytes == 0)
-					continue;
-				ok = SafeWrite(data + chBase + partByteOff[k],
-					enc.data() + partByteOff[k], kBytes);
-			}
-		}
-
+        // Commit the rate only after the entire payload. Restore both on failure.
+        const bool ok=SafeWrite(data+payloadOffset,packed->data(),bytes) &&
+            SafeWrite(data+8,&engineRate,sizeof(engineRate));
+        if (!ok && !SafeWrite(data,mediaCopy.data(),size))
+            RS_ERROR << "CABINET_IR: failed to restore original media" << std::endl;
 		DWORD restoreIgnored = 0;
-		RedirectedVirtualProtect(data, size, oldProtect, &restoreIgnored);
+		if (!RedirectedVirtualProtect(data,size,oldProtect,&restoreIgnored))
+            RS_ERROR << "CABINET_IR: could not restore page protection" << std::endl;
 
 		if (ok && !debug) return;
 		if (ok)
@@ -739,7 +703,7 @@ namespace
 			LARGE_INTEGER perfEnd;
 			QueryPerformanceCounter(&perfEnd);
 			const double elapsedMs = 1000.0 * double(perfEnd.QuadPart - perfStart.QuadPart) / perfFreq.QuadPart;
-			rslog::info_ts() << "CABINET_IR_RESAMPLE: resampled cabinet IR "
+			RS_INFO << "CABINET_IR_RESAMPLE: resampled cabinet IR "
 				<< mediaRate << " -> " << engineRate << " Hz (" << partCount
 				<< " partitions, " << irLength << " samples, " << channels
 				<< "ch, payload at 0x"
@@ -750,7 +714,7 @@ namespace
 		}
 		else
 		{
-			rslog::error_ts() << "CABINET_IR_RESAMPLE: write to media failed partway "
+			RS_ERROR << "CABINET_IR_RESAMPLE: write to media failed partway "
 				"through - cabinet IR may be left inconsistent" << std::endl;
 		}
 	}
@@ -761,7 +725,7 @@ namespace
 		// instructions we return to are only the null-check, and the rate
 		// comparison that decides accept/reject is further down.
 		try { ResampleCabinetIR(data, size, engineRate); }
-		catch (const std::bad_alloc&) { rslog::error_ts() << "Cabinet conversion out of memory" << std::endl; }
+		catch (const std::bad_alloc&) { RS_ERROR << "Cabinet conversion out of memory" << std::endl; }
 	}
 
 	// Where execution resumes: the instruction after the five bytes we steal.
@@ -826,7 +790,7 @@ namespace
 		BYTE actual[kStolen] = {};
 		if (!SafeRead(target, actual, kStolen) || memcmp(actual, expected, kStolen) != 0)
 		{
-			rslog::error_ts() << "CABINET_IR: byte mismatch at RVA 0x" << std::hex
+			RS_ERROR << "CABINET_IR: byte mismatch at RVA 0x" << std::hex
 				<< siteRva << std::dec << "; not hooking" << std::endl;
 			return false;
 		}
@@ -843,28 +807,22 @@ namespace
 
 		if (!Patch_ReplaceWithBytes(target, kStolen, patch))
 		{
-			rslog::error_ts() << "CABINET_IR: hook write failed; rate patch remains applied" << std::endl;
+			RS_ERROR << "CABINET_IR: failed to prepare cabinet processing" << std::endl;
 			return false;
 		}
-		rslog::info_ts() << "CABINET_IR: resampler installed after media fetch at RVA 0x"
+		RS_INFO << "CABINET_IR: resampler installed after media fetch at RVA 0x"
 			<< std::hex << siteRva << std::dec << std::endl;
 		return true;
 	}
 }
 
-void InstallCabinetIRProbe(uintptr_t siteRva)
+bool InstallCabinetIRProbe(uintptr_t siteRva)
 {
-	if (GetGameSampleRate() != 44100)
-	{
-		rslog::info_ts() << "CABINET_IR: native 48000 Hz; cabinet resample not needed" << std::endl;
-		return;
-	}
-
 	const ModuleImage img = GetGameImage();
 	if (!img.base)
 	{
-		rslog::error_ts() << "CABINET_IR: game image unavailable" << std::endl;
-		return;
+		RS_ERROR << "CABINET_IR: game image unavailable" << std::endl;
+		return false;
 	}
-	InstallCabinetIRProbeAt(img, siteRva);
+	return InstallCabinetIRProbeAt(img, siteRva);
 }

@@ -49,16 +49,39 @@ static void AudioCopyConvert(const BYTE* inData, const WORD inStride, BYTE* outD
 	for (DWORD i = 0; i < numSamples; ++i)
 	{
 		const auto sample = ReadAudioSampleInt<inSampleSize, TSampleType>(inData);
-		WriteAudioSampleInt<outSampleSize>(sample, outData);
+		if constexpr (inSampleSize>outSampleSize) {
+            constexpr unsigned shift=32-8*outSampleSize;
+            constexpr int32_t hi=(1<<(8*outSampleSize-1))-1;
+            // Nearest, with half steps away from zero. Widen before adding bias.
+            const int64_t v=int64_t(sample)+(1<<(shift-1))-(sample<0);
+            const int32_t rounded=(std::min)(hi,int32_t(v>>shift));
+            memcpy(outData,&rounded,outSampleSize);
+        } else WriteAudioSampleInt<outSampleSize>(sample, outData);
 		inData += inStride;
 		outData += outStride;
 	}
 }
 
 template<typename TFloatType, unsigned outSampleSize>
-static void AudioCopyConvertF2I(const BYTE* inData, const WORD inStride, BYTE* outData, const WORD outStride, const DWORD numSamples)
+static void AudioCopyConvertF2I(const BYTE* inData, const WORD inStride, BYTE* outData, const WORD outStride, DWORD numSamples)
 {
-	constexpr double scale = double(1u << (8 * outSampleSize - 1));
+    if constexpr (std::is_same_v<TFloatType,float> && outSampleSize==2) {
+        if (inStride==4 && outStride==2) {
+            for (; numSamples>=4; numSamples-=4,inData+=16,outData+=8) {
+                const auto bits=_mm_loadu_si128((const __m128i*)inData);
+                const auto finite=_mm_cmpgt_epi32(_mm_set1_epi32(0x7f800000),_mm_and_si128(bits,_mm_set1_epi32(0x7fffffff)));
+                const auto x=_mm_castsi128_ps(_mm_and_si128(bits,finite));
+                const auto v=_mm_mul_ps(_mm_min_ps(_mm_max_ps(x,_mm_set1_ps(-1)),_mm_set1_ps(1)),_mm_set1_ps(32768));
+                const auto whole=_mm_cvttps_epi32(v);
+                const auto frac=_mm_sub_ps(v,_mm_cvtepi32_ps(whole));
+                const auto inc=_mm_castps_si128(_mm_cmpge_ps(frac,_mm_set1_ps(.5f)));
+                const auto dec=_mm_castps_si128(_mm_cmple_ps(frac,_mm_set1_ps(-.5f)));
+                const auto pcm=_mm_add_epi32(whole,_mm_sub_epi32(dec,inc));
+                _mm_storel_epi64((__m128i*)outData,_mm_packs_epi32(pcm,pcm));
+            }
+        }
+    }
+    constexpr double scale = double(1u << (8 * outSampleSize - 1));
 
 	for (DWORD i = 0; i < numSamples; ++i)
 	{
@@ -74,13 +97,27 @@ static void AudioCopyConvertF2I(const BYTE* inData, const WORD inStride, BYTE* o
 }
 
 template<unsigned inSampleSize, typename TFloatType>
-static void AudioCopyConvertI2F(const BYTE* inData, const WORD inStride, BYTE* outData, const WORD outStride, const DWORD numSamples)
+static void AudioCopyConvertI2F(const BYTE* inData, const WORD inStride, BYTE* outData, const WORD outStride, DWORD numSamples)
 {
 	using TSampleType = typename std::conditional<inSampleSize == 2,
 		std::int16_t,
 		std::int32_t>::type;
 
-	const double scale = 1.0 / -(double)(std::numeric_limits<TSampleType>::min)();
+    if constexpr (std::is_same_v<TFloatType,float> && inSampleSize<=3) {
+        if (inStride==inSampleSize && outStride==4) {
+            const auto scale32=_mm_set1_ps(1.f/2147483648.f);
+            for (;numSamples>=4;numSamples-=4,inData+=4*inSampleSize,outData+=16) {
+                __m128i x;
+                if constexpr (inSampleSize==2)
+                    x=_mm_unpacklo_epi16(_mm_setzero_si128(),_mm_loadl_epi64((const __m128i*)inData));
+                else
+                    x=_mm_setr_epi32(ReadAudioSampleInt<3,int32_t>(inData),ReadAudioSampleInt<3,int32_t>(inData+3),
+                                     ReadAudioSampleInt<3,int32_t>(inData+6),ReadAudioSampleInt<3,int32_t>(inData+9));
+                _mm_storeu_ps((float*)outData,_mm_mul_ps(_mm_cvtepi32_ps(x),scale32));
+            }
+        }
+    }
+    const double scale = 1.0 / -(double)(std::numeric_limits<TSampleType>::min)();
 
 	for (DWORD i = 0; i < numSamples; ++i)
 	{
@@ -103,6 +140,26 @@ static void AudioCopyConvertF2F(const BYTE* inData, const WORD inStride, BYTE* o
 		inData += inStride;
 		outData += outStride;
 	}
+}
+
+template<unsigned size>
+static void CopyPcm(const BYTE* in,WORD si,BYTE* out,WORD so,DWORD n)
+{
+    AudioBlit(in,si,out,so,size,n);
+}
+
+AudioProcessing::Converter AudioProcessing::GetConverter(ASIOSampleType src,ASIOSampleType dst)
+{
+    if (unsigned(src)>=ASIOSTLastEntry || unsigned(dst)>=ASIOSTLastEntry) return nullptr;
+    if (src!=dst) return GetFuncConvertMatrix()[src][dst];
+    switch (src) {
+    case ASIOSTFloat32LSB: return AudioCopyConvertF2F<float,float>;
+    case ASIOSTFloat64LSB: return AudioCopyConvertF2F<double,double>;
+    case ASIOSTInt16LSB: return CopyPcm<2>;
+    case ASIOSTInt24LSB: return CopyPcm<3>;
+    case ASIOSTInt32LSB: return CopyPcm<4>;
+    default: return nullptr;
+    }
 }
 
 bool AudioProcessing::CopyConvertFormat(const BYTE* inData, ASIOSampleType inSampleType, const WORD inStride, DWORD numFrames, BYTE* outData, ASIOSampleType outSampleType, const WORD outStride)
@@ -164,6 +221,38 @@ void AudioProcessing::ToFloatStereo(const BYTE* src, ASIOSampleType type, WORD c
         CopyConvertFormat(src, type, bytes, frames, (BYTE*)dst, ASIOSTFloat32LSB, 2*sizeof(float));
         for (DWORD i = 0; i < frames; ++i) dst[2*i+1] = dst[2*i];
     }
+}
+
+void AudioProcessing::RoundValidBits(BYTE* data,unsigned count,unsigned bytes,unsigned valid)
+{
+    const unsigned shift=bytes*8-valid;
+    const int64_t half=int64_t(1)<<(shift-1);
+    const int64_t limit=(int64_t(1)<<(valid-1))-1;
+    for (unsigned i=0;i<count;++i,data+=bytes) {
+        int32_t sample=0;
+        memcpy((BYTE*)&sample+4-bytes,data,bytes);
+        sample >>= 32-bytes*8;
+        const auto value=(std::min)(limit,(sample+half-(sample<0))>>shift);
+        const uint32_t result=uint32_t(value)<<shift;
+        memcpy(data,&result,bytes);
+    }
+}
+
+// Gain transitions last one millisecond across block boundaries.
+void AudioProcessing::Ramp(float* data,DWORD frames,float target,float& previous,unsigned& remaining,unsigned rate)
+{
+    if (!std::isfinite(target)) target=0;
+    if (previous<0 || previous==target) {
+        remaining=0;
+        ScaleStereo(data,frames,target,previous);
+        return;
+    }
+    if (!remaining) remaining=(std::max)(1u,rate/1000);
+    const unsigned n=(std::min)(unsigned(frames),remaining);
+    const float end=n==remaining ? target : previous+(target-previous)*n/remaining;
+    ScaleStereo(data,n,end,previous);
+    remaining-=n;
+    if (frames>n) ScaleStereo(data+2*n,frames-n,target,previous);
 }
 
 void AudioProcessing::ScaleStereo(float* data, DWORD frames, float target, float& previous)

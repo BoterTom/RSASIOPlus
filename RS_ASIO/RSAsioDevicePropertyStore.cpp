@@ -42,7 +42,10 @@ HRESULT STDMETHODCALLTYPE RSAsioDevicePropertyStore::GetAt(DWORD iProp, PROPERTY
 	if (!pkey)
 		return E_POINTER;
 
-	switch(iProp)
+	DWORD count=0;
+    GetCount(&count);
+    if (iProp>=count) return E_INVALIDARG;
+    switch(iProp)
 	{
 	case 0:
 		*pkey = PKEY_AudioEngine_DeviceFormat;
@@ -66,7 +69,7 @@ HRESULT STDMETHODCALLTYPE RSAsioDevicePropertyStore::GetAt(DWORD iProp, PROPERTY
 
 HRESULT STDMETHODCALLTYPE RSAsioDevicePropertyStore::GetValue(REFPROPERTYKEY key, PROPVARIANT *pv)
 {
-	//rslog::info_ts() << __FUNCTION__ " - key: " << key << std::endl;
+	//RS_INFO << __FUNCTION__ " - key: " << key << std::endl;
 
 	if (!pv)
 		return E_POINTER;
@@ -142,14 +145,14 @@ HRESULT STDMETHODCALLTYPE RSAsioDevicePropertyStore::GetValue(REFPROPERTYKEY key
 
 HRESULT STDMETHODCALLTYPE RSAsioDevicePropertyStore::SetValue(REFPROPERTYKEY key, REFPROPVARIANT propvar)
 {
-	rslog::info_ts() << __FUNCTION__ << std::endl;
+	RS_INFO << __FUNCTION__ << std::endl;
 
 	return E_NOTIMPL;
 }
 
 HRESULT STDMETHODCALLTYPE RSAsioDevicePropertyStore::Commit(void)
 {
-	rslog::info_ts() << __FUNCTION__ << std::endl;
+	RS_INFO << __FUNCTION__ << std::endl;
 
 	return STG_E_ACCESSDENIED;
 }

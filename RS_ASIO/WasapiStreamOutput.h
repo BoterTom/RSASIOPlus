@@ -7,6 +7,7 @@
 #include "StreamQueue.h"
 #include "PolyphaseResampler.h"
 #include <array>
+#include "AudioTiming.h"
 #include <cstdint>
 
 #include <string>
@@ -27,7 +28,7 @@ public:
 	void Start();
 	void Stop();
 
-	// Called only by the ASIO callback. These methods do not block or allocate.
+	// Single producer per stream, no blocking or allocation.
 	void PushFloatInterleaved(const float* interleavedData, DWORD frames, WORD channels);
 
 private:
@@ -61,8 +62,9 @@ private:
 
 	PolyphaseResampler m_resampler;
 	// Two copies of the circular FIR window let Process() read a contiguous span
-	// without shifting 129 stereo frames for every new source frame.
-	std::array<float, PolyphaseResampler::TapCount * 4> m_firWindow{};
+	// without shifting all stereo frames for every new source frame.
+	std::array<float, PolyphaseResampler::MaxTaps * 4> m_firWindow{};
+	unsigned m_taps = 81;
 	size_t m_firFramesLoaded = 0;
 	size_t m_firWindowStart = 0;
 	bool m_usingDirectPath = false;
@@ -81,11 +83,18 @@ private:
 			double Percentile(unsigned percent) const;
 		} startup, play;
 		Segment* active = nullptr;
-		uint64_t discarded = 0, retries = 0;
+		uint64_t discarded = 0, retries = 0, direct=0, filtered=0, reconnectLoss=0, primeLoss=0;
+        uint64_t lastWake=0, paddingSum=0, paddingCount=0;
+        UINT32 minPadding=UINT32_MAX, maxPadding=0;
+        AudioTiming render, wake;
 	};
 	std::unique_ptr<Stats> m_stats;
 	HANDLE m_ready = nullptr;
 	std::atomic<uint32_t> m_prime{0};
+    std::atomic<bool> m_accept{false}, m_overflow{false};
+    bool m_changed=false, m_trimmed=false;
+    unsigned m_lockedBlocks=0;
+    DWORD m_sessionStart=0;
 	bool m_float = false;
 	WORD m_bits = 0, m_validBits = 0;
 	uint32_t m_outputSampleRate = 0;

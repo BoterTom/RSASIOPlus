@@ -3,6 +3,7 @@
 #include "ComBaseUnknown.h"
 #include "AsioSharedHost.h"
 #include "MyUnknown.h"
+#include "AudioProcessing.h"
 
 class AsioSharedHost;
 class RSAsioDevice;
@@ -53,10 +54,21 @@ public:
 	void SubmitBuffer(bool silent);
 
 protected:
-	virtual void OnAsioBufferSwitch(unsigned buffIdx) override;
+	bool OnAsioBufferSwitch(unsigned buffIdx,bool resync) override;
+    bool IsCapture() const override { return m_CaptureClient!=nullptr; }
 
 private:
-	template<class> friend class RSAsioAudioClientServiceBase;
+	friend class RSAsioAudioCaptureClient;
+    friend struct StreamOutputTests;
+    void PublishStream(const BYTE* data, float gain);
+    std::vector<float> m_streamMix;
+    float m_streamGain=-1;
+    unsigned m_gainFrames=0, m_streamGainFrames=0;
+    uint64_t m_firstFrameQpc=0, m_captureTicks=0, m_missed=0;
+    unsigned m_cachedLatency=0;
+    uint64_t m_qpcHz=0;
+    std::unique_ptr<AudioTiming> m_submitTime;
+    template<class> friend class RSAsioAudioClientServiceBase;
 	void SwapBuffersLocked();
 	void UpdateChannelMap();
 	void ResetResamplerState();
@@ -81,7 +93,7 @@ private:
 	std::vector<BYTE> m_backBuffer;
 	DWORD m_frontBufferFrames = 0;
 	DWORD m_backBufferFrames = 0;
-	bool m_BuffersWereSwapped = false;
+	bool m_BuffersWereSwapped = false, m_silent = false;
 
 	DWORD m_AsioSampleRate = 0;
 	std::unique_ptr<RateBridge> m_bridge;
@@ -90,7 +102,7 @@ private:
 	bool m_debug = false;
 	bool m_fastFloat = false;
 	WORD m_validBits = 0;
-	struct Route { ASIOBufferInfo* buffer; ASIOSampleType type; WORD bytes; int mix; };
+	struct Route { ASIOBufferInfo* buffer; ASIOSampleType type; WORD bytes; int mix; AudioProcessing::Converter raw, scaled; };
 	std::vector<Route> m_routes;
 	std::vector<float> m_mix, m_converted;
 

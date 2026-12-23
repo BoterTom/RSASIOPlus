@@ -184,6 +184,11 @@
     <ClInclude Include="FirDispatch.h" />
     <ClInclude Include="RateBridge.h" />
     <ClInclude Include="StreamQueue.h" />
+    <ClInclude Include="StreamEndpoint.h" />
+    <ClInclude Include="StreamFormat.h" />
+    <ClInclude Include="AudioStrings.h" />
+    <ClInclude Include="AudioTiming.h" />
+    <ClInclude Include="ScopedInterface.h" />
     <ClInclude Include="CabinetIRFix.h" />
     <ClInclude Include="Patcher.h" />
     <ClInclude Include="RSAsioAudioCaptureClient.h" />

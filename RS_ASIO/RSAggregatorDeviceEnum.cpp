@@ -44,7 +44,7 @@ RSAggregatorDeviceEnum::TrackedEnumerator* RSAggregatorDeviceEnum::FindTrackedEn
 
 void RSAggregatorDeviceEnum::UpdateAvailableDevices()
 {
-	rslog::info_ts() << __FUNCTION__ << std::endl;
+	RS_INFO << __FUNCTION__ << std::endl;
 
 	RSDeviceCollection aggregatedRenderCollection;
 	RSDeviceCollection aggregatedCaptureCollection;

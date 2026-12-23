@@ -28,13 +28,15 @@ HRESULT STDMETHODCALLTYPE DebugWrapperDevice::QueryInterface(REFIID riid, void *
 	*ppvObject = nullptr;
 	RS_DEBUG_LOG << m_Id << " " << __FUNCTION__ << " - riid: " << riid << std::endl;
 
-	HRESULT hr = m_RealDevice.QueryInterface(riid, ppvObject);
+	if (riid==__uuidof(IUnknown) || riid==__uuidof(IMMDevice))
+        return ComBaseUnknown<IMMDevice>::QueryInterface(riid,ppvObject);
+    HRESULT hr = m_RealDevice.QueryInterface(riid, ppvObject);
 	DEBUG_PRINT_HR(hr);
 
 	if (SUCCEEDED(hr) && riid == __uuidof(IMMEndpoint) && ppvObject)
 	{
 		IMMEndpoint* realEndpoint = *(IMMEndpoint**)ppvObject;
-		*ppvObject = new DebugWrapperEndpoint(*realEndpoint, m_Id);
+		*ppvObject = new DebugWrapperEndpoint(*realEndpoint, m_Id,*this);
 		realEndpoint->Release();
 		realEndpoint = nullptr;
 	}

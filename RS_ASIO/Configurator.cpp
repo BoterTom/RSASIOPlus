@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "ScopedInterface.h"
 #include "RSAggregatorDeviceEnum.h"
 #include "RSAsioDeviceEnum.h"
 #include "Configurator.h"
@@ -19,7 +20,14 @@ static RSConfig& GetConfig()
 }
 
 static unsigned activeRate = 48000;
-bool Wants44100() { return GetConfig().gameSampleRate44100; }
+// Only the rate is needed during DLL loading. Defer device and stream
+// configuration until the first enumeration.
+bool Wants44100()
+{
+    wchar_t value[16]{};
+    GetPrivateProfileStringW(L"Config",L"GameSampleRate44100",L"0",value,16,GetConfigFilePath().c_str());
+    return !wcscmp(value,L"1") || !_wcsicmp(value,L"true") || !_wcsicmp(value,L"yes");
+}
 void Confirm44100() { activeRate = 44100; }
 unsigned GetGameSampleRate() { return activeRate; }
 
@@ -38,18 +46,17 @@ static void AddWasapiDevices(RSAggregatorDeviceEnum& rsEnum, bool enableOutputs,
 	HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&wasapiEnum);
 	if (SUCCEEDED(hr) && wasapiEnum)
 	{
-		rsEnum.AddDeviceEnumerator(wasapiEnum, enableOutputs, enableInputs);
-		wasapiEnum->Release();
+		ScopedInterface<IMMDeviceEnumerator> owner(wasapiEnum);
+        rsEnum.AddDeviceEnumerator(owner.get(),enableOutputs,enableInputs);
 	}
 }
 
 static void AddAsioDevices(RSAggregatorDeviceEnum& rsEnum, bool enableOutputs, bool enableInputs)
 {
-	auto asioEnum = new RSAsioDeviceEnum();
+	ScopedInterface<RSAsioDeviceEnum> asioEnum(new RSAsioDeviceEnum());
 	asioEnum->SetConfig(GetConfig().asioConfig);
 
-	rsEnum.AddDeviceEnumerator(asioEnum, enableOutputs, enableInputs);
-	asioEnum->Release();
+	rsEnum.AddDeviceEnumerator(asioEnum.get(), enableOutputs, enableInputs);
 }
 
 void SetupDeviceEnumerator(RSAggregatorDeviceEnum& rsEnum)
@@ -148,6 +155,21 @@ static bool parseIntString(const std::string& s, int& out)
 	return true;
 }
 
+template<class AudioConfig>
+static void ParseControl(AudioConfig& cfg,const std::string& key,const std::string& value,size_t line)
+{
+    if (key=="enablesoftwareendpointvolumecontrol") parseBoolString(value,cfg.enableSoftwareEndpointVolumeControl);
+    else if (key=="enablesoftwaremastervolumecontrol") parseBoolString(value,cfg.enableSoftwareMasterVolumeControl);
+    else if (key=="softwaremastervolumepercent") {
+        int n=0;
+        if (parseIntString(value,n) && n>=0 && n<=1000) cfg.softwareMasterVolumePercent=n;
+        else RS_ERROR << "SoftwareMasterVolumePercent must be 0..1000 at line " << line << std::endl;
+    } else if (key=="enablerefcounthack") {
+        bool b=false;
+        if (parseBoolString(value,b)) cfg.enableRefCountHack=b;
+    }
+}
+
 static void LoadConfigIni(RSConfig& out)
 {
 	const auto cfgPath = GetConfigFilePath();
@@ -158,7 +180,7 @@ static void LoadConfigIni(RSConfig& out)
 	file.open(cfgPath, std::ifstream::in);
 	if (!file.is_open())
 	{
-		rslog::info_ts() << "failed to open config file" << std::endl;
+		RS_INFO << "failed to open config file" << std::endl;
 		return;
 	}
 
@@ -193,7 +215,7 @@ static void LoadConfigIni(RSConfig& out)
 			size_t pos = currentLine.find(']');
 			if (pos != (currentLine.length()-1))
 			{
-				rslog::error_ts() << __FUNCTION__ << " - malformed ini section found at line " << line << std::endl;
+				RS_ERROR << __FUNCTION__ << " - malformed ini section found at line " << line << std::endl;
 			}
 			else
 			{
@@ -235,12 +257,7 @@ static void LoadConfigIni(RSConfig& out)
 			{
 				if (currentSection == SectionConfig)
 				{
-					if (key == "gamesamplerate44100")
-					{
-						if (!parseBoolString(val, out.gameSampleRate44100))
-							rslog::error_ts() << "GameSampleRate44100: SKIPPED (unsupported value: " << val << ")" << std::endl;
-					}
-					else if (key == "enablewasapioutputs")
+					if (key == "enablewasapioutputs")
 					{
 						isOldWasapiCfgMode = false;
 						bool v = false;
@@ -296,7 +313,7 @@ static void LoadConfigIni(RSConfig& out)
 						}
 						else
 						{
-							rslog::error_ts() << __FUNCTION__ << " - invalid value for buffer size mode. valid values are \"driver\", \"host\". line: " << line << std::endl;
+							RS_ERROR << __FUNCTION__ << " - invalid value for buffer size mode. valid values are \"driver\", \"host\", \"custom\". line: " << line << std::endl;
 						}
 					}
 					else if (key == "custombuffersize")
@@ -308,7 +325,7 @@ static void LoadConfigIni(RSConfig& out)
 						}
 						else
 						{
-							rslog::error_ts() << __FUNCTION__ << " - invalid value for buffer size, value should be an integer starting at 1. line: " << line << std::endl;
+							RS_ERROR << __FUNCTION__ << " - invalid value for buffer size, value should be an integer starting at 1. line: " << line << std::endl;
 						}
 					}
 					else if (key == "resamplingmode")
@@ -328,7 +345,7 @@ static void LoadConfigIni(RSConfig& out)
 						}
 						else
 						{
-							rslog::error_ts() << __FUNCTION__ << " - invalid value for resampling mode. valid values are \"disabled\", \"always\", \"auto\". line: " << line << std::endl;
+							RS_ERROR << __FUNCTION__ << " - invalid value for resampling mode. valid values are \"disabled\", \"always\", \"auto\". line: " << line << std::endl;
 						}
 					}
 				}
@@ -345,7 +362,7 @@ static void LoadConfigIni(RSConfig& out)
 						}
 						else
 						{
-							rslog::error_ts() << __FUNCTION__ << " - invalid value for channel, value should be an integer starting at zero. line: " << line << std::endl;
+							RS_ERROR << __FUNCTION__ << " - invalid value for channel, value should be an integer starting at zero. line: " << line << std::endl;
 						}
 					}
 					else if (key == "altbasechannel")
@@ -359,38 +376,11 @@ static void LoadConfigIni(RSConfig& out)
 							}
 							else
 							{
-								rslog::error_ts() << __FUNCTION__ << " - invalid value for channel, value should be an integer starting at zero. line: " << line << std::endl;
+								RS_ERROR << __FUNCTION__ << " - invalid value for channel, value should be an integer starting at zero. line: " << line << std::endl;
 							}
 						}
 					}
-					else if (key == "enablesoftwareendpointvolumecontrol")
-					{
-						parseBoolString(val, out.asioConfig.output.enableSoftwareEndpointVolumeControl);
-					}
-					else if (key == "enablesoftwaremastervolumecontrol")
-					{
-						parseBoolString(val, out.asioConfig.output.enableSoftwareMasterVolumeControl);
-					}
-					else if (key == "softwaremastervolumepercent")
-					{
-						int v = 0;
-						if (parseIntString(val, v) && v >= 0)
-						{
-							out.asioConfig.output.softwareMasterVolumePercent = v;
-						}
-						else
-						{
-							rslog::error_ts() << __FUNCTION__ << " - invalid value for softwareMasterVolumePercent, value should be an integer between 0 and 1000. line: " << line << std::endl;
-						}
-					}
-					else if (key == "enablerefcounthack")
-					{
-						bool v = false;
-						if (parseBoolString(val, v))
-						{
-							out.asioConfig.output.enableRefCountHack = v;
-						}
-					}
+					else ParseControl(out.asioConfig.output,key,val,line);
 				}
 				else if (currentSection == SectionAsioIn0 || currentSection == SectionAsioIn1 || currentSection == SectionAsioInMic)
 				{
@@ -410,37 +400,10 @@ static void LoadConfigIni(RSConfig& out)
 						}
 						else
 						{
-							rslog::error_ts() << __FUNCTION__ << " - invalid value for channel, value should be an integer starting at zero. line: " << line << std::endl;
+							RS_ERROR << __FUNCTION__ << " - invalid value for channel, value should be an integer starting at zero. line: " << line << std::endl;
 						}
 					}
-					else if (key == "enablesoftwareendpointvolumecontrol")
-					{
-						parseBoolString(val, asioInputConfig.enableSoftwareEndpointVolumeControl);
-					}
-					else if (key == "enablesoftwaremastervolumecontrol")
-					{
-						parseBoolString(val, asioInputConfig.enableSoftwareMasterVolumeControl);
-					}
-					else if (key == "softwaremastervolumepercent")
-					{
-						int v = 0;
-						if (parseIntString(val, v) && v >= 0)
-						{
-							asioInputConfig.softwareMasterVolumePercent = v;
-						}
-						else
-						{
-							rslog::error_ts() << __FUNCTION__ << " - invalid value for softwareMasterVolumePercent, value should be an integer between 0 and 1000. line: " << line << std::endl;
-						}
-					}
-					else if (key == "enablerefcounthack")
-					{
-						bool v = false;
-						if (parseBoolString(val, v))
-						{
-							asioInputConfig.enableRefCountHack = v;
-						}
-					}
+					else ParseControl(asioInputConfig,key,val,line);
 				}
 				else if (currentSection == SectionStreamOutput)
 				{
@@ -453,7 +416,7 @@ static void LoadConfigIni(RSConfig& out)
 						const std::string type = toLowerString(val);
 						stream.windowsAudio = (type == "windowsaudio" || type == "wasapi");
 						if (!stream.windowsAudio)
-							rslog::error_ts() << __FUNCTION__ << " - unsupported " << sectionLabel << " Type: " << val << std::endl;
+							RS_ERROR << __FUNCTION__ << " - unsupported " << sectionLabel << " Type: " << val << std::endl;
 					}
 					else if (key == "device")
 						stream.device = val;
@@ -463,7 +426,7 @@ static void LoadConfigIni(RSConfig& out)
 						if (parseIntString(val, value) && (value == 0 || (value >= 5 && value <= 500)))
 							stream.bufferMilliseconds = (unsigned)value;
 						else
-							rslog::error_ts() << __FUNCTION__ << " - " << sectionLabel << " BufferMilliseconds must be 0 or 5..500" << std::endl;
+							RS_ERROR << __FUNCTION__ << " - " << sectionLabel << " BufferMilliseconds must be 0 or 5..500" << std::endl;
 					}
 					else if (key == "periodmilliseconds")
 					{
@@ -471,7 +434,7 @@ static void LoadConfigIni(RSConfig& out)
 						if (parseIntString(val, value) && value >= 0 && value <= 100)
 							stream.periodMilliseconds = (unsigned)value;
 						else
-							rslog::error_ts() << __FUNCTION__ << " - " << sectionLabel << " PeriodMilliseconds must be 0..100" << std::endl;
+							RS_ERROR << __FUNCTION__ << " - " << sectionLabel << " PeriodMilliseconds must be 0..100" << std::endl;
 					}
 					else if (key == "volumepercent")
 					{
@@ -479,7 +442,7 @@ static void LoadConfigIni(RSConfig& out)
 						if (parseIntString(val, value) && value >= 0 && value <= 200)
 							stream.volumePercent = value;
 						else
-							rslog::error_ts() << __FUNCTION__ << " - " << sectionLabel << " VolumePercent must be 0..200" << std::endl;
+							RS_ERROR << __FUNCTION__ << " - " << sectionLabel << " VolumePercent must be 0..200" << std::endl;
 					}
 					else if (key == "adaptivelatency")
 						parseBoolString(val, stream.adaptiveLatency);

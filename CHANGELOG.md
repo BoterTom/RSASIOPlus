@@ -1,5 +1,58 @@
 # Changelog
 
+## RSASIO+ 1.2
+
+### Highlights
+
+- **Earlier Windows playback.** RSASIO+ now queues the game mix when Rocksmith finishes a block. The Windows stream can start processing it before the next ASIO callback.
+- **Shorter filter delay.** At 48 kHz, the new 81-tap Kaiser filter for clock correction cuts group delay from 64 to 40 frames, or **1.33 ms to 0.83 ms**. Direct ASIO monitoring at matching rates still bypasses resampling.
+- **Less audio queued on larger Windows endpoints.** Adaptive mode starts with up to one and a half engine periods of audio, leaving room to increase the fill level if the playback thread wakes late.
+- **Smoother recovery.** Smaller reserve adjustments and a limit on how fast clock correction can change help keep the stream steady after interruptions.
+
+**Upgrading from 1.11** — Close Rocksmith, back up your files and replace both `avrt.dll` and `RS_ASIO.dll`. Keep your existing `RS_ASIO.ini`. For a first installation, follow the [quick start](https://github.com/BoterTom/RSASIOPlus/blob/v1.2/README.md#quick-start). Windows streaming remains optional and starts disabled in the supplied INI.
+
+### Detailed changes
+
+#### Windows streaming and latency
+
+- Queue each completed game block once, including a block prepared before playback starts. Float32 stereo at unity gain goes directly into the ring buffer.
+- Read contiguous batches from the ring buffer and use SSE2 to copy stereo samples while clearing non-finite values. Retain the recent samples needed to switch to FIR processing.
+- Account for audio already held by the filter when calculating how much data to keep. Reset stale filter state when trimming excess audio or reconnecting.
+- After startup, three near-empty readings within one second can raise the reserve by 0.25 ms. A playback gap raises it by 0.5 ms. Startup recovery keeps the larger 1 ms step.
+- Pause clock learning after queue trims and gaps. Allow a return to direct playback after sustained clock stability at an aligned sample position.
+- Retry Windows audio initialization with a compatible period and a fresh client. Respond to changes of the default playback device even during startup.
+
+#### Resampling and sample accuracy
+
+- Choose the Kaiser filter for each rate pair. The 44.1 to 48 kHz path uses 81 taps. The reverse conversion uses 129 taps. Larger downsampling ratios can use longer filters to suppress aliasing.
+- Share immutable coefficient tables across compatible streams. Use exact phases for common fixed ratios and skip redundant calculations for mono input and integer downsampling.
+- Extend AVX2 and SSE2 filtering to variable filter lengths. Add vectorized conversion for contiguous 16-bit PCM to and from Float32 and for 24-bit PCM to Float32.
+- Round PCM samples when reducing bit depth and respect the valid bits in capture formats. Smooth volume changes over one millisecond across block boundaries.
+
+#### ASIO, capture and device handling
+
+- Process capture clients first. Prepare channel routes and sample converters at initialization and keep the host's device-list lock out of the callback.
+- Request only the configured ASIO channels when supported. Fall back to opening all supported channels for drivers that require it, including ASIO4ALL.
+- Preserve unread capture packets after `ReleaseBuffer(0)`, including their position and timestamp. Account for driver and filter delays when estimating the first captured frame's timestamp.
+- Handle ASIO resynchronization and latency notifications. Invalidate stale streams after a driver reset or an external rate change. Reopening the device or restarting the game may be necessary.
+- Improve Unicode support for driver names and paths. Distinguish drivers that share a DLL by their class IDs.
+- Fix COM object lifetimes and clean up incomplete device initialization. Restore the original cabinet data if a 44.1 kHz impulse response update fails.
+
+#### Diagnostics and development
+
+- Add callback timing percentiles, queue submission time, Windows buffer depth, direct and filtered frame counts, and separate discard counts for startup and reconnection.
+- Keep timing diagnostics behind the debug settings. The normal log still lists installed ASIO drivers.
+- Add synthetic stream and callback benchmarks, frequency-response checks and expanded coverage for capture, PCM conversion and buffer recovery. Validate the three release files during packaging.
+
+### FIR processing benchmark
+
+| Stereo FIR path | 1.11 · 129 taps | 1.2 · 81 taps | Processing time saved |
+| --- | ---: | ---: | ---: |
+| AVX2 | 63.4 ns | 44.8 ns | **29.3%** |
+| SSE2 | 112.8 ns | 75.8 ns | **32.8%** |
+
+Time per stereo frame on the same test system, using the best of five runs of 200,000 frames per path. The optimized Windows x86 benchmark sweeps fractional phases at a nominal 1:1 ratio. It measures the filter alone. End-to-end latency and total CPU use depend on the driver, Windows audio period and the rest of the signal path.
+
 ## RSASIO+ 1.11
 
 **Faster Float32 audio processing at matching sample rates.** This update optimizes stereo playback and mono capture on AVX2 systems. It also speeds up conversion between Float32 and 32-bit integer ASIO channels. Other CPUs continue to use the compatible processing path.

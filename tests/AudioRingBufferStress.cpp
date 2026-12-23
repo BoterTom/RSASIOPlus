@@ -91,8 +91,8 @@ static void TestPolyphaseResampler()
     Check(resampler->IsInitialized(), "polyphase initialization");
 
     // A normalized low-pass interpolation filter must preserve DC at every phase.
-    float constantWindow[PolyphaseResampler::TapCount * 2];
-    for (std::size_t i = 0; i < PolyphaseResampler::TapCount; ++i)
+    float constantWindow[129 * 2];
+    for (std::size_t i = 0; i < 129; ++i)
     {
         constantWindow[i * 2] = 0.25f;
         constantWindow[i * 2 + 1] = -0.5f;
@@ -108,8 +108,8 @@ static void TestPolyphaseResampler()
 
     // At unity rate and zero fractional phase, the polyphase kernel reconstructs
     // the center input sample (the no-rate-change reference point).
-    float rampWindow[PolyphaseResampler::TapCount * 2];
-    for (std::size_t i = 0; i < PolyphaseResampler::TapCount; ++i)
+    float rampWindow[129 * 2];
+    for (std::size_t i = 0; i < 129; ++i)
     {
         rampWindow[i * 2] = (float)i;
         rampWindow[i * 2 + 1] = -(float)i;
@@ -117,7 +117,7 @@ static void TestPolyphaseResampler()
     float left = 0.0f;
     float right = 0.0f;
     resampler->Process(rampWindow, 0.0, left, right);
-    const std::size_t center = PolyphaseResampler::TapCount / 2;
+    const std::size_t center = resampler->Delay();
     Check(std::fabs(left - (float)center) < 1.0e-4f, "unity-rate center sample");
     Check(std::fabs(right + (float)center) < 1.0e-4f, "unity-rate stereo center sample");
 
@@ -125,10 +125,10 @@ static void TestPolyphaseResampler()
     // destination Nyquist frequency (0.4 cycles/source-frame > 0.25).
     std::unique_ptr<PolyphaseResampler> downsampler(new PolyphaseResampler());
     downsampler->Initialize(2.0);
-    float highTone[PolyphaseResampler::TapCount * 2];
-    for (std::size_t i = 0; i < PolyphaseResampler::TapCount; ++i)
+    float highTone[129 * 2];
+    for (std::size_t i = 0; i < 129; ++i)
     {
-        const double sample = std::sin(2.0 * 3.14159265358979323846 * 0.4 * ((int)i - (int)center));
+        const double sample = std::sin(2.0 * 3.14159265358979323846 * 0.4 * ((int)i - 64));
         highTone[i * 2] = (float)sample;
         highTone[i * 2 + 1] = (float)sample;
     }
@@ -139,12 +139,12 @@ static void TestPolyphaseResampler()
     // destination Nyquist (0.5 / (48000 / 44100) cycles per source frame).
     std::unique_ptr<PolyphaseResampler> rateConverter(new PolyphaseResampler());
     rateConverter->Initialize(48000.0 / 44100.0);
-    float nearNyquist[PolyphaseResampler::TapCount * 2];
+    float nearNyquist[129 * 2];
     const double passbandFrequency = 0.40;
-    for (std::size_t i = 0; i < PolyphaseResampler::TapCount; ++i)
+    for (std::size_t i = 0; i < 129; ++i)
     {
         const double sample = std::cos(2.0 * 3.14159265358979323846 * passbandFrequency *
-            ((int)i - (int)center));
+            ((int)i - 64));
         nearNyquist[i * 2] = (float)sample;
         nearNyquist[i * 2 + 1] = (float)sample;
     }
@@ -153,10 +153,10 @@ static void TestPolyphaseResampler()
         "48 kHz to 44.1 kHz passband preservation");
 
     const double stopbandFrequency = 0.459;
-    for (std::size_t i = 0; i < PolyphaseResampler::TapCount; ++i)
+    for (std::size_t i = 0; i < 129; ++i)
     {
         const double sample = std::cos(2.0 * 3.14159265358979323846 * stopbandFrequency *
-            ((int)i - (int)center));
+            ((int)i - 64));
         nearNyquist[i * 2] = (float)sample;
         nearNyquist[i * 2 + 1] = (float)sample;
     }
@@ -309,7 +309,7 @@ int main()
     q.Adjust(50100,false,false,true);
     Check(q.reserve==before,"ignore isolated near misses");
     q.Adjust(50200,false,false,true);
-    Check(q.reserve==before+24,"guard against repeated low water");
+    Check(q.reserve==before+12,"guard against repeated low water");
     q.Adjust(62200,false);
     Check(q.reserve==before,"low water guard expires");
     AudioRingBuffer quiet;

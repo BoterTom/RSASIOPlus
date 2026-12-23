@@ -43,8 +43,7 @@ bool RSAsioAudioClientServiceBase<TBaseClientService>::NotifyNewBuffer()
 	{
 		m_Position = m_NextPosition;
 		m_NextPosition += m_AsioAudioClient.m_frontBufferFrames;
-		LARGE_INTEGER counter{};
-		m_NewBufferPerfCounter = QueryPerformanceCounter(&counter) ? counter.QuadPart : 0;
+        m_NewBufferPerfCounter=m_AsioAudioClient.m_firstFrameQpc;
 		m_DataDiscontinuityFlag |= hadPendingBuffer;
 	}
 	m_NewBufferWaiting = true;
@@ -61,7 +60,17 @@ template<typename TBaseClientService>
 BYTE* RSAsioAudioClientServiceBase<TBaseClientService>::GetBackbufferIfPending(UINT64* outOptionalPerfCounter, bool* outOptionalIsDiscontinuity, UINT64* position)
 {
 	std::lock_guard<std::mutex> g(m_AsioAudioClient.m_bufferMutex);
-	if (position) *position = m_NewBufferWaiting ? m_Position : 0;
+	if constexpr (std::is_same_v<TBaseClientService, IAudioCaptureClient>) {
+        if (m_repeat) {
+            m_repeat=false;
+            m_WaitingForBufferRelease=true;
+            if (position) *position=m_packetPosition;
+            if (outOptionalPerfCounter) *outOptionalPerfCounter=m_packetTimestamp;
+            if (outOptionalIsDiscontinuity) *outOptionalIsDiscontinuity=m_packetGap;
+            return m_AsioAudioClient.GetBackBuffer().data();
+        }
+    }
+    if (position) *position = m_NewBufferWaiting ? m_Position : 0;
 	if (!m_NewBufferWaiting)
 	{
 		if (outOptionalPerfCounter)
@@ -77,7 +86,13 @@ BYTE* RSAsioAudioClientServiceBase<TBaseClientService>::GetBackbufferIfPending(U
 	}
 
 	if constexpr (std::is_same_v<TBaseClientService, IAudioCaptureClient>)
-		m_AsioAudioClient.SwapBuffersLocked();
+    {
+        m_AsioAudioClient.SwapBuffersLocked();
+        m_packetPosition=m_Position;
+        m_packetTimestamp=m_NewBufferPerfCounter;
+        m_packetGap=m_DataDiscontinuityFlag;
+        m_packetSize=m_AsioAudioClient.GetBackBufferNumFrames();
+    }
 	std::vector<BYTE>& buffer = m_AsioAudioClient.GetBackBuffer();
 	if (outOptionalPerfCounter)
 	{

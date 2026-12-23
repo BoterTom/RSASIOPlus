@@ -1,4 +1,6 @@
 #include "stdafx.h"
+#include "AudioStrings.h"
+#include "ScopedInterface.h"
 #include "RSAsioDeviceEnum.h"
 #include "RSAsioDevice.h"
 #include "AsioHelpers.h"
@@ -18,20 +20,19 @@ void RSAsioDeviceEnum::UpdateAvailableDevices()
 
 	std::vector<AsioHelpers::DriverInfo> asioDriversInfo = AsioHelpers::FindDrivers();
 
-	std::vector<AsioSharedHost*> createdAsioHosts;
+	std::vector<ScopedInterface<AsioSharedHost>> createdAsioHosts;
 	auto fnFindOrCreateAsioHost = [&](const std::string& name) -> AsioSharedHost*
 	{
 		for (const auto& info : asioDriversInfo)
 		{
-			if (info.Name == name)
+			if (info.Name == name || AudioWide(info.Name)==AudioWide(name))
 			{
 				// check if we already have this host created
 				for (const auto& host : createdAsioHosts)
 				{
-					if (host->GetAsioDllPath() == info.DllPath)
+					if (host->Matches(info.Clsid,info.DllPath))
 					{
-						host->AddRef();
-						return host;
+						return host.get();
 					}
 				}
 
@@ -40,8 +41,8 @@ void RSAsioDeviceEnum::UpdateAvailableDevices()
 				if (newHost)
 				{
 					newHost->SetResamplingMode(m_Config.resamplingMode);
-					createdAsioHosts.push_back(newHost);
-					newHost->AddRef();
+					ScopedInterface<AsioSharedHost> owner(newHost);
+                    createdAsioHosts.emplace_back(std::move(owner));
 					return newHost;
 				}
 			}
@@ -52,7 +53,7 @@ void RSAsioDeviceEnum::UpdateAvailableDevices()
 	
 	if (!m_Config.output.asioDriverName.empty())
 	{
-		rslog::info_ts() << __FUNCTION__ << " - " << "output requesting ASIO driver: " << m_Config.output.asioDriverName << std::endl;
+		RS_INFO << __FUNCTION__ << " - " << "output requesting ASIO driver: " << m_Config.output.asioDriverName << std::endl;
 
 		AsioSharedHost* host = fnFindOrCreateAsioHost(m_Config.output.asioDriverName);
 		if (host)
@@ -68,18 +69,17 @@ void RSAsioDeviceEnum::UpdateAvailableDevices()
 			config.enableSoftwareMasterVolumeControl = m_Config.output.enableSoftwareMasterVolumeControl;
 			config.enableRefCountHack = m_Config.output.enableRefCountHack;
 
-			auto device = new RSAsioDevice(*host, L"{ASIO Out}", config);
+			host->RequestChannels(true,config.baseAsioChannelNumber,config.numAsioChannels);
+            if (config.altOutputBaseAsioChannelNumber) host->RequestChannels(true,*config.altOutputBaseAsioChannelNumber,config.numAsioChannels);
+            ScopedInterface<RSAsioDevice> device(new RSAsioDevice(*host, L"{ASIO Out}", config));
 			device->SetMasterVolumeLevelScalar((float)m_Config.output.softwareMasterVolumePercent / 100.0f);
-			m_RenderDevices.AddDevice(device);
-			device->Release();
-			device = nullptr;
+			m_RenderDevices.AddDevice(device.get());
 
-			rslog::info_ts() << __FUNCTION__ << " - OK" << std::endl;
-			host->Release();
+			RS_INFO << __FUNCTION__ << " - OK" << std::endl;
 		}
 		else
 		{
-			rslog::error_ts() << __FUNCTION__ << " - " << "failed." << std::endl;
+			RS_ERROR << __FUNCTION__ << " - " << "failed." << std::endl;
 		}
 	}
 
@@ -88,7 +88,7 @@ void RSAsioDeviceEnum::UpdateAvailableDevices()
 	{
 		if (!inputCfg.asioDriverName.empty())
 		{
-			rslog::info_ts() << __FUNCTION__ << " - " << "input[" << inputIdx << "] requesting ASIO driver: " << inputCfg.asioDriverName << std::endl;
+			RS_INFO << __FUNCTION__ << " - " << "input[" << inputIdx << "] requesting ASIO driver: " << inputCfg.asioDriverName << std::endl;
 
 			AsioSharedHost* host = fnFindOrCreateAsioHost(inputCfg.asioDriverName);
 			if (host)
@@ -107,18 +107,16 @@ void RSAsioDeviceEnum::UpdateAvailableDevices()
 				config.isMicrophone = inputCfg.microphone;
 				config.enableRefCountHack = inputCfg.enableRefCountHack;
 
-				auto device = new RSAsioDevice(*host, id, config);
+				host->RequestChannels(false,config.baseAsioChannelNumber,1);
+				ScopedInterface<RSAsioDevice> device(new RSAsioDevice(*host, id, config));
 				device->SetMasterVolumeLevelScalar((float)inputCfg.softwareMasterVolumePercent / 100.0f);
-				m_CaptureDevices.AddDevice(device);
-				device->Release();
-				device = nullptr;
+				m_CaptureDevices.AddDevice(device.get());
 
-				rslog::info_ts() << __FUNCTION__ << " - OK" << std::endl;
-				host->Release();
+				RS_INFO << __FUNCTION__ << " - OK" << std::endl;
 			}
 			else
 			{
-				rslog::error_ts() << __FUNCTION__ << " - " << "failed." << std::endl;
+				RS_ERROR << __FUNCTION__ << " - " << "failed." << std::endl;
 			}
 		}
 
@@ -126,8 +124,6 @@ void RSAsioDeviceEnum::UpdateAvailableDevices()
 	}
 
 	// clear up
-	for (auto host : createdAsioHosts)
-		host->Release();
 	createdAsioHosts.clear();
 
 	// fill defaults

@@ -63,9 +63,9 @@ static bool Patch_ReplaceAssembly(LPVOID location, LPVOID newAssembly, UINT leng
 void PatchOriginalCode_21a8959a()
 {
 	if (Wants44100())
-		rslog::info_ts() << "GameSampleRate: SKIPPED (not supported for this game version)" << std::endl;
+		RS_INFO << "GameSampleRate: SKIPPED (not supported for this game version)" << std::endl;
 	else
-		rslog::info_ts() << "GameSampleRate: SKIPPED (engine keeps 48000 Hz)" << std::endl;
+		RS_INFO << "GameSampleRate: SKIPPED (engine keeps 48000 Hz)" << std::endl;
 
 	std::vector<void*> offsets_CoCreateInstance = FindBytesOffsets(originalBytes_call_CoCreateInstance, sizeof(originalBytes_call_CoCreateInstance));
 	std::vector<void*> offsets_PaMarshalPointers = FindBytesOffsets(originalBytes_call_PortAudio_MarshalStreamComPointers, sizeof(originalBytes_call_PortAudio_MarshalStreamComPointers));
@@ -75,26 +75,26 @@ void PatchOriginalCode_21a8959a()
 
 	if (offsets_CoCreateInstance.size() == 0 && offsets_PaMarshalPointers.size() == 0 && offsets_PaUnmarshalPointers.size() == 0)
 	{
-		rslog::error_ts() << "No valid locations for patching were found. Make sure you're trying this on the right game version." << std::endl;
+		RS_ERROR << "No valid locations for patching were found. Make sure you're trying this on the right game version." << std::endl;
 	}
 	else
 	{
 		// patch CoCreateInstance calls
-		rslog::info_ts() << "Patching CoCreateInstance" << std::endl;
+		RS_INFO << "Patching CoCreateInstance" << std::endl;
 		Patch_CallAbsoluteIndirectAddress(offsets_CoCreateInstance, (void*)&Patched_CoCreateInstance, 1);
 
 		// patch PortAudio MarshalStreamComPointers
-		rslog::info_ts() << "Patching PortAudio MarshalStreamComPointers" << std::endl;
+		RS_INFO << "Patching PortAudio MarshalStreamComPointers" << std::endl;
 		Patch_CallRelativeAddress(offsets_PaMarshalPointers, (void*)&Patched_PortAudio_MarshalStreamComPointers);
 
 		// patch PortAudio UnmarshalStreamComPointers
-		rslog::info_ts() << "Patching PortAudio UnmarshalStreamComPointers" << std::endl;
+		RS_INFO << "Patching PortAudio UnmarshalStreamComPointers" << std::endl;
 		Patch_CallRelativeAddress(offsets_PaUnmarshalPointers, reinterpret_cast<void*>(&Patched_PortAudio_UnmarshalStreamComPointers));
 
 		Patch_ReplaceAssembly((LPVOID)location_TwoRealToneCablesMessageBox, (LPVOID)patchedBytes_TwoRealToneCablesMessageBox, sizeof(patchedBytes_TwoRealToneCablesMessageBox));
 
 		// patch weird crash (this crash happens even without rs-asio) when certain audio devices are present (like voicemeeter modern versions)
-		rslog::info_ts() << "Patching unknown crash when certain audio devices are found (num locations: " << offsets_UnknownCrash.size() << ")" << std::endl;
+		RS_INFO << "Patching unknown crash when certain audio devices are found (num locations: " << offsets_UnknownCrash.size() << ")" << std::endl;
 		for (void* offset : offsets_UnknownCrash)
 		{
 			const BYTE replaceBytes[]
@@ -103,7 +103,7 @@ void PatchOriginalCode_21a8959a()
 				0x31, 0xc9, // xor ecx, ecx
 				0x31, 0xdb, // xor ebx, ebx
 			};
-			rslog::info_ts() << "Patching bytes at " << offset << std::endl;
+			RS_INFO << "Patching bytes at " << offset << std::endl;
 			Patch_ReplaceWithBytes(offset, sizeof(replaceBytes), replaceBytes);
 		}
 	}

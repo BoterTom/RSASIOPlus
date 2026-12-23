@@ -27,7 +27,7 @@ public:
 			return S_OK;
 		}
 
-		rslog::error_ts() << __FUNCTION__ << " - interface not found; riid: " << riid << std::endl;
+		RS_ERROR << __FUNCTION__ << " - interface not found; riid: " << riid << std::endl;
 
 		return E_NOINTERFACE;
 	}

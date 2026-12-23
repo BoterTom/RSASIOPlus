@@ -25,20 +25,20 @@ DebugDeviceEnum::~DebugDeviceEnum()
 
 HRESULT STDMETHODCALLTYPE DebugDeviceEnum::QueryInterface(REFIID riid, void **ppvObject)
 {
-	rslog::info_ts() << __FUNCTION__ << std::endl;
+	RS_INFO << __FUNCTION__ << std::endl;
 
-	return m_RealEnumerator->QueryInterface(riid, ppvObject);
+	return RSBaseDeviceEnum::QueryInterface(riid, ppvObject);
 }
 
 HRESULT STDMETHODCALLTYPE DebugDeviceEnum::EnumAudioEndpoints(EDataFlow dataFlow, DWORD dwStateMask, IMMDeviceCollection **ppDevices)
 {
-	rslog::info_ts() << __FUNCTION__ << " - dataFlow: " << Dataflow2String(dataFlow) << " - dwStateMask: " << dwStateMask << std::endl;
+	RS_INFO << __FUNCTION__ << " - dataFlow: " << Dataflow2String(dataFlow) << " - dwStateMask: " << dwStateMask << std::endl;
 	
 	HRESULT hr = RSBaseDeviceEnum::EnumAudioEndpoints(dataFlow, dwStateMask, ppDevices);
-	rslog::info_ts() << "  hr: " << HResultToStr(hr) << std::endl;
+	RS_INFO << "  hr: " << HResultToStr(hr) << std::endl;
 	if (ppDevices)
 	{
-		rslog::info_ts() << "  *ppDevices: " << *ppDevices << std::endl;
+		RS_INFO << "  *ppDevices: " << *ppDevices << std::endl;
 	}
 
 	return hr;
@@ -46,13 +46,13 @@ HRESULT STDMETHODCALLTYPE DebugDeviceEnum::EnumAudioEndpoints(EDataFlow dataFlow
 
 HRESULT STDMETHODCALLTYPE DebugDeviceEnum::GetDefaultAudioEndpoint(EDataFlow dataFlow, ERole role, IMMDevice **ppEndpoint)
 {
-	rslog::info_ts() << __FUNCTION__ << " - dataFlow: " << Dataflow2String(dataFlow) << " - role: " << Role2String(role) << std::endl;
+	RS_INFO << __FUNCTION__ << " - dataFlow: " << Dataflow2String(dataFlow) << " - role: " << Role2String(role) << std::endl;
 
 	HRESULT hr = RSBaseDeviceEnum::GetDefaultAudioEndpoint(dataFlow, role, ppEndpoint);
-	rslog::info_ts() << "  hr: " << HResultToStr(hr) << std::endl;
+	RS_INFO << "  hr: " << HResultToStr(hr) << std::endl;
 	if (ppEndpoint)
 	{
-		rslog::info_ts() << "  *ppEndpoint: " << *ppEndpoint << std::endl;
+		RS_INFO << "  *ppEndpoint: " << *ppEndpoint << std::endl;
 	}
 
 	return hr;
@@ -61,10 +61,10 @@ HRESULT STDMETHODCALLTYPE DebugDeviceEnum::GetDefaultAudioEndpoint(EDataFlow dat
 HRESULT STDMETHODCALLTYPE DebugDeviceEnum::GetDevice(LPCWSTR pwstrId, IMMDevice **ppDevice)
 {
 	HRESULT hr = RSBaseDeviceEnum::GetDevice(pwstrId, ppDevice);
-	rslog::info_ts() << "  hr: " << HResultToStr(hr) << std::endl;
+	RS_INFO << "  hr: " << HResultToStr(hr) << std::endl;
 	if (ppDevice)
 	{
-		rslog::info_ts() << "  *ppEndpoint: " << *ppDevice << std::endl;
+		RS_INFO << "  *ppEndpoint: " << *ppDevice << std::endl;
 	}
 
 	return hr;
@@ -72,14 +72,14 @@ HRESULT STDMETHODCALLTYPE DebugDeviceEnum::GetDevice(LPCWSTR pwstrId, IMMDevice 
 
 HRESULT STDMETHODCALLTYPE DebugDeviceEnum::RegisterEndpointNotificationCallback(IMMNotificationClient *pClient)
 {
-	rslog::info_ts() << __FUNCTION__ << std::endl;
+	RS_INFO << __FUNCTION__ << std::endl;
 
 	return m_RealEnumerator->RegisterEndpointNotificationCallback(pClient);
 }
 
 HRESULT STDMETHODCALLTYPE DebugDeviceEnum::UnregisterEndpointNotificationCallback(IMMNotificationClient *pClient)
 {
-	rslog::info_ts() << __FUNCTION__ << std::endl;
+	RS_INFO << __FUNCTION__ << std::endl;
 
 	return m_RealEnumerator->UnregisterEndpointNotificationCallback(pClient);
 }
@@ -154,7 +154,7 @@ void DebugDeviceEnum::UpdateAvailableDevices()
 	m_RenderDevices.UpdateDevicesFromCollection(aggregatedRenderCollection, true);
 	m_CaptureDevices.UpdateDevicesFromCollection(aggregatedCaptureCollection, true);
 
-	rslog::info_ts() << __FUNCTION__ << " - " << m_RenderDevices.size() << " render devices, " << m_CaptureDevices.size() << " capture devices" << std::endl;
+	RS_INFO << __FUNCTION__ << " - " << m_RenderDevices.size() << " render devices, " << m_CaptureDevices.size() << " capture devices" << std::endl;
 
 	m_DeviceListNeedsUpdate = false;
 }

@@ -1,5 +1,6 @@
 // dllmain.cpp : Defines the entry point for the DLL application.
 #include "stdafx.h"
+#include "ScopedInterface.h"
 #include "Patcher.h"
 #include "DebugDeviceEnum.h"
 #include "RSAggregatorDeviceEnum.h"
@@ -20,13 +21,13 @@ BOOL APIENTRY DllMain( HMODULE hModule,
 		DisableThreadLibraryCalls(hModule);
 
 		rslog::InitLog();
-		rslog::info_ts() << " - Wrapper DLL loaded (v" RS_ASIO_VERSION_STRING ", " RSASIO_PLUS_LABEL ")" << std::endl;
+		RS_INFO << " - Wrapper DLL loaded (v" RS_ASIO_VERSION_STRING ", " RSASIO_PLUS_LABEL ")" << std::endl;
 		InitPatcher();
 		PatchOriginalCode();
 		break;
 	case DLL_PROCESS_DETACH:
 		DeinitPatcher();
-		rslog::info_ts() << " - Wrapper DLL unloaded" << std::endl;
+		RS_INFO << " - Wrapper DLL unloaded" << std::endl;
 		rslog::CleanupLog();
 		break;
     case DLL_THREAD_ATTACH:
@@ -53,19 +54,14 @@ HRESULT STDAPICALLTYPE Patched_CoCreateInstance(REFCLSID rclsid, IUnknown *pUnkO
 
 	if (riid == __uuidof(IMMDeviceEnumerator))
 	{
-		RSAggregatorDeviceEnum* aggregatorEnum = new RSAggregatorDeviceEnum();
-		SetupDeviceEnumerator(*aggregatorEnum);
-
-		if (!rslog::DebugEnabled())
-		{
-			*ppOut = static_cast<IMMDeviceEnumerator*>(aggregatorEnum);
-			return S_OK;
-		}
-		DebugDeviceEnum* newEnum = new DebugDeviceEnum(aggregatorEnum);
-		aggregatorEnum->Release();
-
-		*ppOut = newEnum;
-		return S_OK;
+		*ppOut=nullptr;
+        try {
+            ScopedInterface<RSAggregatorDeviceEnum> aggregator(new RSAggregatorDeviceEnum());
+            SetupDeviceEnumerator(*aggregator);
+            if (rslog::DebugEnabled()) *ppOut=new DebugDeviceEnum(aggregator.get());
+            else *ppOut=static_cast<IMMDeviceEnumerator*>(aggregator.release());
+            return S_OK;
+        } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
 	}
 
 	return CoCreateInstance(rclsid, pUnkOuter, dwClsContext, riid, ppOut);
@@ -119,7 +115,7 @@ static void MarshalSubStreamComPointers(PaWasapiSubStream *substream)
 
 HRESULT Patched_PortAudio_MarshalStreamComPointers(void* s)
 {
-	rslog::info_ts() << __FUNCTION__ << std::endl;
+	RS_INFO << __FUNCTION__ << std::endl;
 
 	PaWasapiStream* stream = reinterpret_cast<PaWasapiStream*>(s);
 
@@ -151,7 +147,7 @@ static void UnmarshalSubStreamComPointers(PaWasapiSubStream *substream)
 
 HRESULT Patched_PortAudio_UnmarshalStreamComPointers(void* s)
 {
-	rslog::info_ts() << __FUNCTION__ << std::endl;
+	RS_INFO << __FUNCTION__ << std::endl;
 
 	PaWasapiStream* stream = reinterpret_cast<PaWasapiStream*>(s);
 
@@ -171,7 +167,7 @@ HRESULT Patched_PortAudio_UnmarshalStreamComPointers(void* s)
 			{
 				if (myUnknown->RefCountHackEnabled)
 				{
-					rslog::info_ts() << "  using ref count hack" << std::endl;
+					RS_INFO << "  using ref count hack" << std::endl;
 					stream->in.clientProc->Release();
 				}
 				myUnknown->Release();
@@ -195,7 +191,7 @@ HRESULT Patched_PortAudio_UnmarshalStreamComPointers(void* s)
 			{
 				if (myUnknown->RefCountHackEnabled)
 				{
-					rslog::info_ts() << "  using ref count hack" << std::endl;
+					RS_INFO << "  using ref count hack" << std::endl;
 					stream->out.clientProc->Release();
 				}
 				myUnknown->Release();

@@ -1,0 +1,47 @@
+param([string]$Source = "$PSScriptRoot/../RS_ASIO", [string]$BuildDir = "$PSScriptRoot/../bin/test12", [switch]$BenchmarkOnly)
+$ErrorActionPreference = 'Stop'
+$src = (Resolve-Path -LiteralPath $Source).Path
+if (!$env:VCToolsInstallDir -or $env:VSCMD_ARG_TGT_ARCH -ne 'x86') {
+    $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (!$vs) { throw "MSVC x86 required" }
+    Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+    Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=x86 -host_arch=x64"
+}
+New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
+Push-Location -LiteralPath $BuildDir
+try {
+    function Invoke-Compiler {
+        & cl.exe /nologo /O2 /Gy /DNDEBUG /DPLUS /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /MT /EHsc /permissive- /fp:precise /std:c++17 /I"$src" @args
+        if ($LASTEXITCODE) { throw "Compiler failed" }
+    }
+    function Invoke-Suite([string]$Name,[string[]]$Objects,[string[]]$Extra=@()) {
+        Invoke-Compiler "$PSScriptRoot/$Name.cpp" @Objects /link /OPT:REF user32.lib ole32.lib uuid.lib advapi32.lib @Extra
+        if ($Name -eq 'StreamOutputTests') {
+            foreach ($a in 0,1) { foreach ($b in 0,1) {
+                & "./$Name.exe" $a $b
+                if ($LASTEXITCODE) { throw "$Name $a $b failed" }
+            }}
+        } else {
+            & "./$Name.exe"
+            if ($LASTEXITCODE) { throw "$Name failed" }
+        }
+    }
+    Invoke-Compiler /MP /c /arch:AVX2 "$src/FirAvx2.cpp" "$src/AudioAvx2.cpp"
+    $common = 'stdafx','DebugWrapperDevicePropertyStore','AudioProcessing','Utils','Log'
+    $stream = @('WasapiStreamOutput')
+    $client = 'AsioSharedHost','RSAsioAudioCaptureClient','RSAsioAudioClient','RSAsioAudioClientServiceBase','RSAsioAudioEndpointVolume','RSAsioAudioRenderClient','RSAsioDevice','RSAsioDevicePropertyStore'
+    $files = ($common + $stream + $client) | ForEach-Object { "$src/$_.cpp" }
+    Invoke-Compiler /MP /c @files
+    $objs = @('AudioAvx2.obj','FirAvx2.obj') + @($common | ForEach-Object {"$_.obj"})
+    $all = $objs + @(($stream + $client) | ForEach-Object {"$_.obj"})
+    if (!$BenchmarkOnly) {
+        Invoke-Suite AudioRingBufferStress @('FirAvx2.obj')
+        Invoke-Suite AudioProcessingTests $objs
+        Invoke-Suite SpectrumTests @('FirAvx2.obj')
+        Invoke-Suite AsioClientTests $all
+        Invoke-Suite StreamOutputTests ($objs + 'WasapiStreamOutput.obj')
+    }
+    Invoke-Suite StreamBench ($objs + 'WasapiStreamOutput.obj')
+    Invoke-Suite RateBridgeTests @('FirAvx2.obj')
+    Invoke-Suite CallbackBench $all
+} finally { Pop-Location }

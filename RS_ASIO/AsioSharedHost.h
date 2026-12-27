@@ -13,7 +13,7 @@
 class IAsioBufferSwitchListener
 {
 public:
-	virtual bool OnAsioBufferSwitch(unsigned buffIdx, bool resync) = 0;
+	virtual bool OnAsioBufferSwitch(unsigned buffIdx, unsigned syncGeneration) = 0;
     virtual bool IsCapture() const = 0;
 };
 
@@ -32,7 +32,15 @@ public:
     void RequestChannels(bool output,unsigned base,unsigned count);
     size_t ActiveOutputs() const { return m_outputs.size(); }
     void ClearOutputs(unsigned index) const;
-    unsigned InputLatency() const { return m_inputLatency.load(std::memory_order_relaxed); }
+    long InputLatency() const { return m_inputLatency.load(std::memory_order_acquire); }
+    // Read while holding LockSetup(). A negative value means no valid estimate.
+    long SetupLatency(bool output) const {
+        const auto input=InputLatency();
+        return output && input>=0 ? m_outputLatency : input;
+    }
+    unsigned SyncGeneration() const { return m_syncGeneration.load(std::memory_order_relaxed); }
+    void RefreshLatencyIfNeeded(bool fromCapture=false);
+    void DrainCallbacks() const;
 	IAsioDriver* GetDriver() { return m_Driver; }
 	const bool GetIsAsio4All() const { return m_AsioDllIsAsio4all; }
 
@@ -86,8 +94,13 @@ private:
 	std::atomic<ULONG> m_StartCount{ 0 };
 	std::recursive_mutex m_StartStopMutex;
     CLSID m_clsid{};
-    std::atomic<bool> m_invalid{false}, m_resync{false};
-    std::atomic<unsigned> m_inputLatency{0};
+    std::atomic<bool> m_invalid{false};
+    std::atomic<unsigned> m_syncGeneration{0};
+    // ASIO reports nonnegative frame counts. Publish validity and latency together.
+    static constexpr long LatencyPending=-2, LatencyUnknown=-1;
+    std::atomic<long> m_inputLatency{LatencyUnknown};
+    long m_outputLatency=LatencyUnknown;
+    bool ReadLatencies();
 	bool m_PostOutputReady = false;
 	std::atomic<bool> m_IsSetup{false}, m_rateChanged{false};
 	bool m_debug = false;

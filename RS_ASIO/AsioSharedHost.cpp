@@ -382,9 +382,7 @@ ASIOError AsioSharedHost::Setup(const WAVEFORMATEX& format, const DWORD bufferDu
 		else
 			m_CurrentWaveFormat.Format = format;
 
-		long latency=0, outputLatency=0;
-        m_inputLatency = m_Driver->getLatencies(&latency,&outputLatency)==ASE_OK && latency>0 ?
-            unsigned(latency) : unsigned(bufferDurationFrames);
+        ReadLatencies();
         m_IsSetup = true;
 	}
 
@@ -399,12 +397,16 @@ void AsioSharedHost::Reset()
 	if (m_StartCount.exchange(0, std::memory_order_acq_rel) > 0 && m_Driver->stop() != ASE_OK)
 		DisplayCurrentError();
 
+	DrainCallbacks();
 	std::lock_guard<std::mutex> guard(m_AsioMutex);
 	if (m_IsSetup.exchange(false) && m_Driver->disposeBuffers() != ASE_OK)
 	{
 		DisplayCurrentError();
 	}
 	m_AsioBuffers.clear();
+	m_outputs.clear();
+	m_lookup.clear();
+	m_inputLatency = LatencyUnknown;
 	memset(&m_CurrentWaveFormat, 0, sizeof(m_CurrentWaveFormat));
 
 	// restore sample rate
@@ -472,7 +474,7 @@ void AsioSharedHost::Stop()
 			RS_ERROR << "  Failed to stop ASIO stream" << std::endl;
 			DisplayCurrentError();
 		}
-        while (m_readers.load()!=0) std::this_thread::yield();
+        DrainCallbacks();
         if (m_debug) {
             std::lock_guard<std::mutex> lock(m_AsioMutex);
 			LARGE_INTEGER freq{};
@@ -583,10 +585,15 @@ void AsioSharedHost::RequestChannels(bool output,unsigned base,unsigned count)
 
 // Only control threads wait. Two plans keep the callback independent of device
 // enumeration, and make removal allocation-free even during teardown.
+void AsioSharedHost::DrainCallbacks() const
+{
+    while (m_readers.load()!=0) std::this_thread::yield();
+}
+
 void AsioSharedHost::Publish(unsigned next)
 {
     m_currentPlan.store(next);
-    while (m_readers.load()!=0) std::this_thread::yield();
+    DrainCallbacks();
 }
 
 void AsioSharedHost::AddBufferSwitchListener(IAsioBufferSwitchListener* listener)
@@ -746,21 +753,48 @@ UINT32 AsioSharedHost::GetBufferNumFrames() const
 	return m_NumBufferFrames;
 }
 
+// The driver callback only invalidates the cache. One capture read can pick
+// up a change even when the game never asks for stream latency again.
+void AsioSharedHost::RefreshLatencyIfNeeded(bool fromCapture)
+{
+    const auto latency=InputLatency();
+    if (latency>=0 || (fromCapture && latency!=LatencyPending)) return;
+    std::unique_lock<std::recursive_mutex> guard(m_StartStopMutex,std::defer_lock);
+    if (fromCapture) {
+        // Never wait for setup or retry a failed query on every packet.
+        if (!guard.try_lock() || InputLatency()!=LatencyPending) return;
+    } else guard.lock();
+    if (IsValid() && m_IsSetup && InputLatency()<0) ReadLatencies();
+}
+
+// Caller holds m_StartStopMutex. Do not overwrite a newer notification that
+// arrives during getLatencies, including one from the driver call itself.
+bool AsioSharedHost::ReadLatencies()
+{
+    long expected=InputLatency();
+    if (expected==LatencyPending) {
+        expected=LatencyUnknown;
+        m_inputLatency.store(expected,std::memory_order_release);
+    }
+    long input=0, output=0;
+    const bool valid=m_Driver->getLatencies(&input,&output)==ASE_OK && input>=0 && output>=0;
+    m_outputLatency=valid ? output : LatencyUnknown;
+    return m_inputLatency.compare_exchange_strong(expected,valid ? input : LatencyUnknown) && valid;
+}
+
 bool AsioSharedHost::GetLatencyTime(REFERENCE_TIME& in, REFERENCE_TIME& out)
 {
+	std::lock_guard<std::recursive_mutex> lifecycleGuard(m_StartStopMutex);
 	if (!IsValid() || !m_IsSetup)
 		return false;
 
-	long inputLatency = 0;
-	long outputLatency = 0;
-	if (m_Driver->getLatencies(&inputLatency, &outputLatency) != ASE_OK)
-		return false;
+	if (!ReadLatencies()) return false;
+	const auto inputLatency=InputLatency();
+	if (inputLatency<0) return false;
 
 	const DWORD asioRate = m_AsioSampleRate ? m_AsioSampleRate.load() : m_CurrentWaveFormat.Format.nSamplesPerSec;
-	if (inputLatency<0 || outputLatency<0) return false;
-    m_inputLatency.store(unsigned(inputLatency));
     in = AudioFramesToDuration(inputLatency, asioRate);
-	out = AudioFramesToDuration(outputLatency, asioRate);
+	out = AudioFramesToDuration(m_outputLatency, asioRate);
 
 	return true;
 }
@@ -824,7 +858,7 @@ void __cdecl AsioSharedHost::AsioCalback_bufferSwitch(long index, ASIOBool)
     ++m_readers;
     if (m_StartCount.load()) {
         const uint64_t start=m_debug ? AudioTiming::Now() : 0;
-        const bool sync=m_resync.load(std::memory_order_relaxed) && m_resync.exchange(false);
+        const auto sync=SyncGeneration();
         bool written=false;
         for (auto* client : m_plans[m_currentPlan.load()])
             written |= client->OnAsioBufferSwitch(unsigned(index),sync);
@@ -850,10 +884,9 @@ long __cdecl AsioSharedHost::AsioCalback_asioMessage(long selector,long value,vo
         return value==kAsioEngineVersion || value==kAsioResyncRequest ||
                value==kAsioLatenciesChanged || value==kAsioResetRequest;
     case kAsioEngineVersion: return 1;
-    case kAsioResyncRequest: m_resync=true; return 1;
+    case kAsioResyncRequest: ++m_syncGeneration; return 1;
     case kAsioLatenciesChanged:
-        m_inputLatency=0; // queried again by GetLatencyTime on the control thread
-        m_resync=true;
+        m_inputLatency.store(LatencyPending,std::memory_order_release);
         return 1;
     case kAsioResetRequest: m_invalid=true; return 1;
     default: return 0;

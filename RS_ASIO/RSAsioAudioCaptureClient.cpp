@@ -32,6 +32,8 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioCaptureClient::GetBuffer(BYTE **ppData, UIN
 	if (backbufferTimestamp == 0)
 	{
 		dwOutFlags |= AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR;
+		// Keep this packet's error flag, even if the next offset is available now.
+		if (backbuffer) m_AsioAudioClient.GetAsioDevice().GetAsioHost().RefreshLatencyIfNeeded(true);
 	}
 	if (!backbuffer)
 	{
@@ -66,10 +68,17 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioCaptureClient::ReleaseBuffer(UINT32 NumFram
 	if (NumFramesRead != 0 && NumFramesRead != expectedNumFrames)
 		return AUDCLNT_E_INVALID_SIZE;
 
-    std::lock_guard<std::mutex> lock(m_AsioAudioClient.m_bufferMutex);
-    m_repeat=NumFramesRead==0;
-    m_WaitingForBufferRelease=false;
-    if (m_repeat && m_AsioAudioClient.m_EventHandle) SetEvent(m_AsioAudioClient.m_EventHandle);
+    // Consuming the entire back buffer does not touch the callback's front
+    // buffer. Only replay changes state shared with Reset and Start.
+    if (NumFramesRead) {
+        m_WaitingForBufferRelease=false;
+    } else {
+        std::lock_guard<std::mutex> lock(m_AsioAudioClient.m_controlMutex);
+        m_replayFrames.store(expectedNumFrames,std::memory_order_relaxed);
+        m_WaitingForBufferRelease=false;
+        if (m_AsioAudioClient.m_IsStarted && m_AsioAudioClient.m_EventHandle)
+            SetEvent(m_AsioAudioClient.m_EventHandle);
+    }
 
 	return S_OK;
 }

@@ -7,7 +7,7 @@
 #include <cstring>
 
 // Single-producer/single-consumer stereo float ring buffer.
-// The producer is the ASIO buffer-switch callback; the consumer is the
+// The producer publishes completed game blocks. The consumer is the
 // independent WASAPI render thread. No locks or allocations are used by Write.
 class AudioRingBuffer
 {
@@ -116,6 +116,8 @@ public:
 	}
 
 	void EndRead() { m_readFrame.store(m_cursor, std::memory_order_release); }
+	uint32_t ReadRemaining() const { return m_end - m_cursor; }
+	uint32_t WritePosition() const { return m_writeFrame.load(std::memory_order_acquire); }
 
 	const float* ReadSpan(uint32_t& frames)
     {

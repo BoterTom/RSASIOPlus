@@ -4,6 +4,100 @@
 #include "Check.h"
 #include <memory>
 
+#ifdef RS_FIR_BLOCK
+static void CompareBlocks()
+{
+    constexpr unsigned count = 127;
+    float input[2*(PolyphaseResampler::MaxTaps+count*8+4)]{}, out[2*count];
+    for (unsigned i=0; i<sizeof(input)/sizeof(float); ++i)
+        input[i]=float(std::sin(0.45*i)+std::cos(0.03*i));
+    for (const auto step : {0.5,0.99991,1.,1.00013,48000./44100.,2.,8.}) {
+        PolyphaseResampler simd, fallback;
+        simd.Initialize(step);
+        fallback.Initialize(step,false);
+        for (auto phase : {0.,0.99999999,2.375}) {
+            for (auto* f : {&simd,&fallback}) {
+                f->ProcessBlock(input,phase,step,out,count);
+                for (unsigned i=0;i<count;++i) {
+                    const auto t=phase+double(i)*step;
+                    float l,r;
+                    fallback.Process(input+2*unsigned(t),t-unsigned(t),l,r);
+                    CHECK(std::abs(l-out[2*i])<1.e-6 && std::abs(r-out[2*i+1])<1.e-6);
+                }
+            }
+        }
+    }
+    for (unsigned source : {44100u,48000u,96000u,192000u,384000u}) {
+        const unsigned dest = source == 48000 ? 44100 : 48000;
+        const unsigned phases = dest/std::gcd(source,dest);
+        PolyphaseResampler simd, fallback;
+        simd.Initialize(double(source)/dest,true,phases,dest);
+        fallback.Initialize(double(source)/dest,false,phases,dest);
+        for (bool mono : {false,true})
+            for (unsigned i=0; i<phases; ++i) {
+                float l,r,a,b;
+                fallback.ProcessFixed(input,i,mono,l,r);
+                simd.ProcessFixed(input,i,mono,a,b);
+                CHECK(std::abs(l-a)<1.e-6 && std::abs(r-b)<1.e-6);
+            }
+    }
+}
+
+static void CheckCaptureSkips(unsigned in, unsigned out)
+{
+    RateBridge bridge(in,out,128,true);
+    float x[256], y[512];
+    std::fill_n(x,256,1.f);
+    uint64_t input=0, output=0;
+    for (unsigned i=0; i<300; ++i) {
+        unsigned n=1+i*37%127, consumed=0;
+        input+=n;
+        CHECK(bridge.Append(x,n));
+        if (i%7==0) {
+            output+=bridge.Produce(y,1,consumed);
+            const unsigned skipped=1+i%64;
+            input+=skipped;
+            output+=bridge.SkipInput(skipped);
+        } else output+=bridge.Produce(y,256,consumed);
+        CHECK(!bridge.Available() && output==(input*out+in-1)/in);
+    }
+    bridge.Reset();
+    CHECK(bridge.Append(nullptr,128));
+    uint32_t consumed=0;
+    const auto n=bridge.Produce(y,256,consumed);
+    for (unsigned i=0; i<2*n; ++i) CHECK(y[i]==0.f);
+}
+
+static void CheckImpulse(unsigned in, unsigned out, unsigned delay)
+{
+    // Pin the expected delay independently of Delay(). Put the impulse at
+    // the end of a block so the peak must carry across a callback boundary.
+    constexpr unsigned block = 65, impulse = block-1;
+    const unsigned expected = ((impulse+delay)*out + in/2)/in;
+    float x[2*block]{}, y[2*block*4];
+    x[2*impulse] = 1.f;
+    x[2*impulse+1] = -1.f;
+    for (bool mono : {false,true}) {
+        RateBridge bridge(in,out,block,mono);
+        CHECK(bridge.Delay()==delay);
+        unsigned frame=0, peak=0;
+        float level=0;
+        for (unsigned b=0; b<5; ++b) {
+            CHECK(bridge.Append(b ? nullptr : x,block));
+            uint32_t consumed=0;
+            const auto n=bridge.Produce(y,block*4,consumed);
+            CHECK(consumed==block);
+            for (unsigned i=0; i<n; ++i,++frame) {
+                const float l=y[2*i], r=y[2*i+1];
+                CHECK(std::isfinite(l) && r==(mono ? l : -l));
+                if (std::abs(l)>std::abs(level)) { level=l; peak=frame; }
+            }
+        }
+        CHECK(level>0.f && peak==expected);
+    }
+}
+#endif
+
 static void CompareFir()
 {
     auto simd = std::make_unique<PolyphaseResampler>();
@@ -88,6 +182,18 @@ static void TestRate(uint32_t in, uint32_t out)
 }
 int main()
 {
+#ifdef RS_FIR_BLOCK
+    CompareBlocks();
+    CheckCaptureSkips(44100,48000);
+    CheckCaptureSkips(48000,44100);
+    CheckCaptureSkips(192000,48000);
+    CheckImpulse(44100,48000,40);
+    CheckImpulse(48000,44100,64);
+    CheckImpulse(96000,48000,60);
+    CheckImpulse(48000,96000,40);
+    CheckImpulse(192000,48000,96);
+    CheckImpulse(48000,192000,40);
+#endif
     CompareFir();
     for (unsigned rate : { 44100u, 88200u, 96000u, 192000u }) {
         TestRate(rate,48000);

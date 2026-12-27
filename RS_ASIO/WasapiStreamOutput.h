@@ -43,7 +43,12 @@ private:
 	float SanitizeSourceSample(float sample);
 	void RenderFrames(BYTE* output, UINT32 frames, const WAVEFORMATEX* format);
 	bool GetResampledFrame(float& left, float& right);
-	void UpdateResampleStep(UINT32 rendered);
+	bool Direct() const;
+	UINT32 InputNeeded(UINT32 frames) const;
+	UINT32 PlanRender(UINT32 requested, UINT32 padding, UINT32 period, UINT32 available) const;
+	UINT32 SelectPacket(UINT32 requested, UINT32 padding, UINT32 period, UINT32 available);
+	bool RenderFirBlock(float* output, UINT32 frames);
+	void UpdateResampleStep(UINT32 rendered, UINT32 deferredFrames, DWORD now);
 
 	AudioRingBuffer m_ring;
 	std::string m_deviceName;
@@ -61,9 +66,9 @@ private:
 	std::thread m_worker;
 
 	PolyphaseResampler m_resampler;
-	// Two copies of the circular FIR window let Process() read a contiguous span
-	// without shifting all stereo frames for every new source frame.
-	std::array<float, PolyphaseResampler::MaxTaps * 4> m_firWindow{};
+	// A mirrored window for scalar rendering, with room for a contiguous
+	// block of new input for the common stereo float path.
+	std::array<float, 2 * (PolyphaseResampler::MaxTaps + 1024)> m_firWindow{};
 	unsigned m_taps = 81;
 	size_t m_firFramesLoaded = 0;
 	size_t m_firWindowStart = 0;
@@ -73,11 +78,15 @@ private:
 	double m_nominalResampleStep = 1.0;
 	StreamClock m_clock;
 	StreamQueue m_queue{};
+	UINT32 m_deferredFrames = 0;
 	bool m_autoReconnect = true, m_inGap = false, m_blockGap = false, m_newGap = false;
 	struct Stats {
 		struct Segment {
 			uint32_t minimum = UINT32_MAX, maximum = 0;
 			uint64_t sum = 0, blocks = 0, gaps = 0, missing = 0;
+			uint64_t deferred = 0, withheld = 0, empty = 0;
+			uint32_t maxDeferred = 0;
+			uint32_t minFree = UINT32_MAX;
 			std::array<uint32_t, 501> bins{};
 			void Observe(uint32_t frames, uint32_t rate);
 			double Percentile(unsigned percent) const;
@@ -86,8 +95,20 @@ private:
 		uint64_t discarded = 0, retries = 0, direct=0, filtered=0, reconnectLoss=0, primeLoss=0;
         uint64_t lastWake=0, paddingSum=0, paddingCount=0;
         UINT32 minPadding=UINT32_MAX, maxPadding=0;
+		struct Incident {
+			DWORD elapsed;
+			UINT32 padding, ready, requested, written;
+			double step, arrivalMs;
+		};
+		std::array<Incident, 8> incidents{};
+		unsigned recorded=0;
+		double minFillMs=1e9, lastFillMs=0, combinedMs=0;
+		DWORD firstFloorMs=UINT32_MAX;
         AudioTiming render, wake;
 	};
+	// Producer timing is collected only while stream diagnostics are enabled.
+	std::atomic<uint64_t> m_lastSubmit{0};
+	uint64_t m_longestSubmit=0;
 	std::unique_ptr<Stats> m_stats;
 	HANDLE m_ready = nullptr;
 	std::atomic<uint32_t> m_prime{0};

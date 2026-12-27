@@ -9,7 +9,9 @@
 std::wstring GetConfigFilePath() { return {}; }
 static unsigned gameRate;
 unsigned GetGameSampleRate() { return gameRate; }
+#ifdef PLUS
 const RSStreamOutputConfig& GetStreamOutputConfig() { static RSStreamOutputConfig cfg{}; return cfg; }
+#endif
 static ASIOCallbacks callbacks;
 static unsigned running, alive;
 static double rate; static int N,mode;

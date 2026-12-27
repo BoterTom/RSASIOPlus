@@ -48,28 +48,31 @@ public:
 
 	RSAsioDevice& GetAsioDevice() { return m_AsioDevice; }
 
-	std::vector<BYTE>& GetBackBuffer() { return m_backBuffer; }
+	std::vector<BYTE>& GetBackBuffer() { return m_buffers[m_back]; }
 	DWORD GetBufferNumFrames() const { return m_bufferNumFrames; }
 	DWORD GetBackBufferNumFrames() const { return m_backBufferFrames; }
 	void SubmitBuffer(bool silent);
 
 protected:
-	bool OnAsioBufferSwitch(unsigned buffIdx,bool resync) override;
+	bool OnAsioBufferSwitch(unsigned buffIdx,unsigned syncGeneration) override;
     bool IsCapture() const override { return m_CaptureClient!=nullptr; }
 
 private:
 	friend class RSAsioAudioCaptureClient;
     friend struct StreamOutputTests;
-    void PublishStream(const BYTE* data, float gain);
+    bool PublishStream(const BYTE* data, float gain);
+    void CommitStreamMix(bool prepared, float gain);
     std::vector<float> m_streamMix;
     float m_streamGain=-1;
+    float m_submittedGain=-1;
+    bool m_mixReady=false;
     unsigned m_gainFrames=0, m_streamGainFrames=0;
-    uint64_t m_firstFrameQpc=0, m_captureTicks=0, m_missed=0;
-    unsigned m_cachedLatency=0;
-    uint64_t m_qpcHz=0;
+    uint64_t m_firstFrameQpc=0, m_captureTicks=0;
+    long m_cachedLatency=-1;
+    unsigned m_seenSync=0;
+    double m_ticksPerFrame=0;
     std::unique_ptr<AudioTiming> m_submitTime;
     template<class> friend class RSAsioAudioClientServiceBase;
-	void SwapBuffersLocked();
 	void UpdateChannelMap();
 	void ResetResamplerState();
 
@@ -81,7 +84,7 @@ private:
 	WORD m_gameSampleBytes = 0;
 
 	bool m_IsInitialized = false;
-	bool m_IsStarted = false;
+	std::atomic<bool> m_IsStarted{false};
 	bool m_UsingEventHandle = false;
 	HANDLE m_EventHandle = NULL;
 
@@ -89,11 +92,14 @@ private:
 	RSAsioAudioCaptureClient* m_CaptureClient = nullptr;
 	std::unique_ptr<WasapiStreamOutput> m_StreamOutput;
 
-	std::vector<BYTE> m_frontBuffer;
-	std::vector<BYTE> m_backBuffer;
+	// Capture rotates writer, latest complete packet and reader. Only one
+	// packet is pending. Render needs just two slots and a ready flag.
+	std::vector<BYTE> m_buffers[3];
+	unsigned m_front=0, m_back=1;
 	DWORD m_frontBufferFrames = 0;
 	DWORD m_backBufferFrames = 0;
-	bool m_BuffersWereSwapped = false, m_silent = false;
+	std::atomic<bool> m_renderReady{false};
+	bool m_silent = false;
 
 	DWORD m_AsioSampleRate = 0;
 	std::unique_ptr<RateBridge> m_bridge;
@@ -101,14 +107,15 @@ private:
 	bool m_PendingRenderNotify = false;
 	bool m_debug = false;
 	bool m_fastFloat = false;
+	bool m_avxRender = false;
 	WORD m_validBits = 0;
 	struct Route { ASIOBufferInfo* buffer; ASIOSampleType type; WORD bytes; int mix; AudioProcessing::Converter raw, scaled; };
 	std::vector<Route> m_routes;
 	std::vector<float> m_mix, m_converted;
 
-	std::atomic<uint64_t> m_skippedBufferSwitches{ 0 };
+	uint64_t m_silenceFrames=0, m_replacedPackets=0;
+	bool m_renderPrimed=false;
 
-	std::mutex m_bufferMutex;
 	std::mutex m_controlMutex;
 	DWORD m_bufferNumFrames = 0;
 

@@ -30,7 +30,7 @@ namespace
 
     // Independent buffers, >=8 frames. The last window may overlap its predecessor.
     template<bool integer>
-    void render(const float* src, void* left, void* right, float* stream, unsigned n, float gain)
+    void render(const float* src, void* left, void* right, unsigned n, float gain)
     {
         const auto volume = _mm256_set1_ps(gain);
         for (unsigned i = 0;; i += 8)
@@ -42,11 +42,6 @@ namespace
             {
                 a = finiteSamples(_mm256_mul_ps(a, volume));
                 b = finiteSamples(_mm256_mul_ps(b, volume));
-            }
-            if (stream)
-            {
-                _mm256_storeu_ps(stream + 2*i, a);
-                _mm256_storeu_ps(stream + 2*i + 8, b);
             }
             const auto lo = _mm256_permute2f128_ps(a,b,0x20);
             const auto hi = _mm256_permute2f128_ps(a,b,0x31);
@@ -67,11 +62,11 @@ namespace
     }
 }
 
-void RenderAvx2(const float* src, void* left, void* right, float* stream,
+void RenderAvx2(const float* src, void* left, void* right,
     unsigned frames, float gain, bool integer)
 {
-    if (integer) render<true>(src,left,right,stream,frames,gain);
-    else render<false>(src,left,right,stream,frames,gain);
+    if (integer) render<true>(src,left,right,frames,gain);
+    else render<false>(src,left,right,frames,gain);
     _mm256_zeroupper();
 }
 

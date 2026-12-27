@@ -4,8 +4,8 @@
 #include <cstdint>
 #include <cstring>
 
-// Single-threaded, causal stereo converter. A mirrored ring keeps the history
-// contiguous even across wrap. The phase is an integer fraction of a source frame.
+// Single-threaded causal converter. Mirror only the first Taps()-1 frames
+// so every FIR window stays contiguous. Phase is a fraction of a source frame.
 class RateBridge
 {
 public:
@@ -16,21 +16,38 @@ public:
         m_inRate /= divisor;
         m_outRate /= divisor;
         m_fir.Initialize(double(inRate)/outRate, true, m_outRate, outRate);
+        m_channels = mono && m_fir.Fixed() ? 1u : 2u;
+        m_history = m_fir.Taps()-1;
+        m_scale = 1.0/m_outRate;
         uint32_t capacity = 256;
         while (capacity < 4 * maxBlock + 2 * m_fir.Taps()) capacity *= 2;
         m_mask = capacity - 1;
-        m_data.resize(4 * capacity);
-
+        m_data.resize(m_channels * (capacity + m_history));
     }
 
     void Reset()
     {
         m_read = m_count = m_phase = 0;
-        std::fill(m_data.begin(), m_data.end(), 0.f);
+        // The only part accessible before the next Append is the past.
+        std::fill_n(m_data.data() + m_channels*(m_mask+1-m_history), m_channels*m_history, 0.f);
+    }
+
+    // Advance the timeline over missing capture frames without synthesizing
+    // samples or resetting the fractional position at every discontinuity.
+    uint64_t SkipInput(uint64_t frames)
+    {
+        const uint64_t end = (frames + m_count) * m_outRate;
+        const uint64_t skipped = end <= m_phase ? 0 : (end - m_phase + m_inRate - 1) / m_inRate;
+        const uint32_t phase = uint32_t(m_phase + skipped * m_inRate - end);
+        Reset();
+        m_phase = phase;
+        return skipped;
     }
 
     unsigned Delay() const { return m_fir.Delay(); }
     uint32_t Available() const { return m_count; }
+    // Source-frame position of the next output relative to the next Append.
+    double NextInputOffset() const { return m_phase*m_scale - m_count; }
     uint32_t Needed(uint32_t outputs) const
     {
         if (!outputs) return 0;
@@ -48,11 +65,18 @@ public:
         while (n)
         {
             const uint32_t block = (std::min)(n, capacity - pos);
-            float* dst = m_data.data() + 2 * pos;
-            const size_t bytes = 2 * block * sizeof(float);
-            if (src) { std::memcpy(dst, src, bytes); src += 2 * block; }
-            else std::memset(dst, 0, bytes);
-            std::memcpy(dst + 2 * capacity, dst, bytes);
+            float* dst = m_data.data() + m_channels * pos;
+            const size_t bytes = m_channels * block * sizeof(float);
+            if (!src) std::memset(dst, 0, bytes);
+            else {
+                if (m_channels == 2) std::memcpy(dst, src, bytes);
+                else for (uint32_t i = 0; i < block; ++i) dst[i] = src[2*i];
+                src += 2 * block;
+            }
+            if (pos < m_history) {
+                const auto mirror = (std::min)(block, m_history-pos);
+                std::memcpy(dst + m_channels*capacity, dst, m_channels*mirror*sizeof(float));
+            }
             n -= block;
             pos = 0;
         }
@@ -70,13 +94,15 @@ public:
             m_read = (m_read + 1) & m_mask;
             --m_count;
         }
-        const double scale = 1.0 / m_outRate;
         while (done < limit && m_count)
         {
-            const uint32_t start = (m_read - uint32_t(m_fir.Taps() - 1)) & m_mask;
-            const float* input = m_data.data() + 2*start;
-            if (m_fir.Fixed()) m_fir.ProcessFixed(input, m_phase, m_mono, dst[0], dst[1]);
-            else m_fir.Process(input, m_phase*scale, dst[0], dst[1]);
+            const uint32_t start = (m_read - m_history) & m_mask;
+            const float* input = m_data.data() + m_channels*start;
+            if (m_fir.Fixed()) m_fir.ProcessFixed(input, m_phase, m_channels == 1, dst[0], dst[1]);
+            else {
+                m_fir.Process(input, m_phase*m_scale, dst[0], dst[1]);
+                if (m_mono) dst[1] = dst[0];
+            }
             ++done;
             dst += 2;
             m_phase += m_inRate;
@@ -93,7 +119,9 @@ public:
 
 private:
     uint32_t m_inRate, m_outRate, m_mask, m_read = 0, m_count = 0, m_phase = 0;
+    uint32_t m_channels, m_history;
     bool m_mono;
+    double m_scale;
     std::vector<float> m_data;
     PolyphaseResampler m_fir;
 };

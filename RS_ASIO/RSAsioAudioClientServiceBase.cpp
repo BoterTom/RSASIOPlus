@@ -6,7 +6,7 @@
 template<typename TBaseClientService>
 RSAsioAudioClientServiceBase<TBaseClientService>::RSAsioAudioClientServiceBase(RSAsioAudioClient& asioAudioClient, bool isOutput)
 	: m_AsioAudioClient(asioAudioClient)
-	, m_NewBufferWaiting(isOutput) // output can immediately fill the backbuffer, input needs to wait for new buffer
+	, m_pending(isOutput ? 4u : 2u)
 {
 
 }
@@ -38,77 +38,59 @@ ULONG STDMETHODCALLTYPE RSAsioAudioClientServiceBase<T>::Release()
 template<typename TBaseClientService>
 bool RSAsioAudioClientServiceBase<TBaseClientService>::NotifyNewBuffer()
 {
-	const bool hadPendingBuffer = m_NewBufferWaiting;
-	if constexpr (std::is_same_v<TBaseClientService, IAudioCaptureClient>)
-	{
-		m_Position = m_NextPosition;
-		m_NextPosition += m_AsioAudioClient.m_frontBufferFrames;
-        m_NewBufferPerfCounter=m_AsioAudioClient.m_firstFrameQpc;
-		m_DataDiscontinuityFlag |= hadPendingBuffer;
-	}
-	m_NewBufferWaiting = true;
-	return !hadPendingBuffer;
-}
-
-template<typename TBaseClientService>
-bool RSAsioAudioClientServiceBase<TBaseClientService>::HasNewBufferWaiting() const
-{
-	return m_NewBufferWaiting;
-}
-
-template<typename TBaseClientService>
-BYTE* RSAsioAudioClientServiceBase<TBaseClientService>::GetBackbufferIfPending(UINT64* outOptionalPerfCounter, bool* outOptionalIsDiscontinuity, UINT64* position)
-{
-	std::lock_guard<std::mutex> g(m_AsioAudioClient.m_bufferMutex);
 	if constexpr (std::is_same_v<TBaseClientService, IAudioCaptureClient>) {
-        if (m_repeat) {
-            m_repeat=false;
-            m_WaitingForBufferRelease=true;
-            if (position) *position=m_packetPosition;
-            if (outOptionalPerfCounter) *outOptionalPerfCounter=m_packetTimestamp;
-            if (outOptionalIsDiscontinuity) *outOptionalIsDiscontinuity=m_packetGap;
-            return m_AsioAudioClient.GetBackBuffer().data();
-        }
-    }
-    if (position) *position = m_NewBufferWaiting ? m_Position : 0;
-	if (!m_NewBufferWaiting)
-	{
-		if (outOptionalPerfCounter)
-		{
-			*outOptionalPerfCounter = 0;
-		}
-		if (outOptionalIsDiscontinuity)
-		{
-			*outOptionalIsDiscontinuity = true;
-		}
-
-		return nullptr;
+		auto& client = m_AsioAudioClient;
+		const UINT32 n = client.m_frontBufferFrames;
+		m_stamp[client.m_front] = {m_NextPosition, client.m_firstFrameQpc, m_DataDiscontinuityFlag};
+		m_NextPosition += n;
+		m_DataDiscontinuityFlag = false;
+		const auto previous = m_pending.exchange((n << 2) | client.m_front, std::memory_order_acq_rel);
+		client.m_front = previous & 3u;
+		return (previous >> 2) == 0;
+	} else {
+		// Publish free space only after the callback finishes reading the block.
+		m_pending.store(4u, std::memory_order_release);
+		return true;
 	}
+}
 
-	if constexpr (std::is_same_v<TBaseClientService, IAudioCaptureClient>)
-    {
-        m_AsioAudioClient.SwapBuffersLocked();
-        m_packetPosition=m_Position;
-        m_packetTimestamp=m_NewBufferPerfCounter;
-        m_packetGap=m_DataDiscontinuityFlag;
-        m_packetSize=m_AsioAudioClient.GetBackBufferNumFrames();
-    }
-	std::vector<BYTE>& buffer = m_AsioAudioClient.GetBackBuffer();
-	if (outOptionalPerfCounter)
-	{
-		*outOptionalPerfCounter = m_NewBufferPerfCounter;
-	}
-	if (outOptionalIsDiscontinuity)
-	{
-		*outOptionalIsDiscontinuity = m_DataDiscontinuityFlag;
+template<typename TBaseClientService>
+BYTE* RSAsioAudioClientServiceBase<TBaseClientService>::GetBackbufferIfPending(
+	UINT64* timestamp, bool* discontinuity, UINT64* position)
+{
+	auto& client = m_AsioAudioClient;
+	// Serialize game-side calls with Start/Reset. The driver never takes this lock.
+	std::lock_guard<std::mutex> control(client.m_controlMutex);
+	if constexpr (std::is_same_v<TBaseClientService, IAudioCaptureClient>) {
+		if (ReplaySize()) {
+			m_replayFrames.store(0, std::memory_order_relaxed);
+		} else {
+			if (!HasNewBufferWaiting()) {
+				if (timestamp) *timestamp=0;
+				if (position) *position=0;
+				if (discontinuity) *discontinuity=true;
+				return nullptr;
+			}
+			// A new callback can replace the pending packet, but it cannot
+			// reclaim the reader's packet until the reader makes this exchange.
+			const auto packet = m_pending.exchange(client.m_back, std::memory_order_acq_rel);
+			client.m_back = packet & 3u;
+			client.m_backBufferFrames = packet >> 2;
+			auto& stamp = m_stamp[client.m_back];
+			stamp.gap |= stamp.position != m_expected;
+			m_expected = stamp.position + client.m_backBufferFrames;
+		}
+		const auto& stamp = m_stamp[client.m_back];
+		if (timestamp) *timestamp=stamp.time;
+		if (position) *position=stamp.position;
+		if (discontinuity) *discontinuity=stamp.gap;
+	} else {
+		if (!HasNewBufferWaiting()) return nullptr;
+		m_pending.store(0,std::memory_order_relaxed);
 	}
 	m_WaitingForBufferRelease = true;
-	m_NewBufferWaiting = false;
-	m_DataDiscontinuityFlag = false;
-	return buffer.data();
+	return client.GetBackBuffer().data();
 }
-
-
 
 template class RSAsioAudioClientServiceBase<IAudioCaptureClient>;
 template class RSAsioAudioClientServiceBase<IAudioRenderClient>;

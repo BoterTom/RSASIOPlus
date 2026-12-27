@@ -233,6 +233,78 @@ static void TestClock()
     }
 }
 
+static void TestDeviceClock()
+{
+    // Use positions well beyond double's exact integer range. A quarter-second
+    // observation spans 12,000 nominal source frames and 2,500,000 device ticks.
+    const uint64_t origin = UINT64_MAX - 1000000000;
+    for (int direction : {-1, 1})
+    {
+        StreamClock clock;
+        auto sample = [&](unsigned i, unsigned jitter = 32) {
+            const uint64_t source = origin + i * (12000 + direction * 3) + (i % 2) * jitter;
+            clock.ObserveClocks(source, origin + i * 2500000ull, 10000000, 48000);
+        };
+        for (unsigned i = 0; i < 48; ++i) sample(i);
+        Check(!clock.estimated, "wait for a full clock window");
+        sample(48);
+        Check(clock.estimated && std::abs(clock.drift - direction * 250e-6) < 1e-9,
+            "drift sign and clock units with alternating block jitter");
+        clock.Update(0, 0.01, false);
+        Check(clock.integral == 0, "freeze clock learning during recovery");
+        clock.Update(0, 0.01, true);
+        Check(direction * clock.integral > 0 && std::abs(clock.integral) <= 5.01e-9,
+            "bounded hardware influence");
+        for (unsigned i = 49; i <= 96; ++i) sample(i, 288);
+        Check(!clock.estimated, "reject noisy observations");
+        for (unsigned i = 97; i <= 144; ++i) sample(i);
+        Check(clock.estimated, "recover with a stable clock");
+        sample(143);
+        Check(!clock.estimated, "reject clock reversal");
+        for (unsigned i = 144; i <= 191; ++i) sample(i);
+        Check(clock.estimated, "recover after position reset");
+        for (int i = 0; i < 160; ++i) clock.Update(0, 0.01, true);
+        Check(!clock.estimated && clock.drift == 0, "stale clock fallback");
+        clock.ObserveClocks(0, 0, 0, 0, false);
+        Check(!clock.estimated && std::isfinite(clock.correction), "no hardware clock available");
+    }
+}
+
+static void TestEndpointFill()
+{
+    StreamFill fill;
+    const uint32_t start = UINT32_MAX - 10000;
+    fill.Configure(1056, 480, 48000, true, start);
+    auto wake = [&](uint32_t ms, uint32_t padding, double dt = 0.010, bool spare = true,
+                    unsigned deferred = 0) {
+        const auto request = fill.target - padding;
+        return fill.Observe(start + ms, padding, request, request - deferred, dt, false, spare);
+    };
+    Check(wake(44990, 240) == 720, "hold 1.5 periods through startup");
+    Check(wake(45000, 240) == 660, "first stable reduction");
+    Check(wake(59000, 180, 0.013) == 660, "late wake inhibits reduction");
+    Check(wake(60000, 180) == 660, "wait for quiet period");
+    Check(wake(74000, 180) == 600 && wake(90000, 120) == 600, "hold 1.25 period floor");
+    Check(wake(90010, 120, 0.010, true, 6) == 600 && wake(90020, 114) == 600,
+        "temporary source deficit does not grow endpoint fill");
+    Check(wake(90030, 120, 0.013) == 600, "ignore isolated wake pressure");
+    Check(wake(90040, 120, 0.013, false) == 600, "no growth without spare audio");
+    Check(wake(90050, 120) == 606 && wake(90060, 120) == 606, "bounded growth and cooldown");
+    Check(wake(90300, 0, 0.020) == 612, "empty endpoint restores headroom gradually");
+    Check(wake(90550, 120, 0.010, true, 2) == 612 && wake(90560, 118) == 612,
+        "suspend growth during a short write and catch-up");
+    Check(wake(90570, 120) == 618, "resume growth after catch-up");
+
+    fill.Configure(1056, 480, 48000, false, start);
+    Check(wake(90000, 576) == 1056, "fixed endpoint unchanged");
+    fill.Configure(1056, 0, 48000, true, start);
+    Check(wake(90000, 576) == 1056, "unknown endpoint period");
+    fill.Configure(512, 480, 48000, true, start);
+    Check(wake(90000, 32) == 512, "endpoint capacity below adaptive floor");
+    fill.Configure(1024, 441, 44100, true, start);
+    Check(wake(45000, 221) == 606 && wake(60000, 165) == 552, "round fractional period floor up");
+}
+
 static void TestQueuePolicy()
 {
     for (uint32_t rate : {44100u, 48000u, 96000u, 192000u})
@@ -312,11 +384,22 @@ int main()
     Check(q.reserve==before+12,"guard against repeated low water");
     q.Adjust(62200,false);
     Check(q.reserve==before,"low water guard expires");
+    q.Adjust(66000,false,false,true,true);
+    Check(q.reserve==before,"ignore a single deferred tail");
+    q.Adjust(66100,false,false,true,true);
+    Check(q.reserve==before+12,"repeated deferred tails increase source reserve");
+    q.Adjust(78000,false,false,false,true);
+    q.Adjust(78100,false);
+    Check(q.reserve==before+12,"hold reserve after a fresh deferral");
+    q.Adjust(90000,false);
+    Check(q.reserve==before,"release reserve after stable playback");
     AudioRingBuffer quiet;
     quiet.Initialize(8,false);
     float zeros[16]{};
     Check(quiet.WriteStereo(zeros,8,2) && !quiet.WriteStereo(zeros,8,2) && !quiet.GetDroppedFrames(),"statistics disabled");
     TestClock();
+    TestDeviceClock();
+    TestEndpointFill();
     TestQueuePolicy();
     TestRingBuffer();
     TestPolyphaseResampler();

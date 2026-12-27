@@ -217,11 +217,11 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 		m_bufferNumFrames = numFrames;
 		m_frontBufferFrames = numFrames;
 		m_backBufferFrames = numFrames;
-		m_frontBuffer.assign(pFormat->nBlockAlign * numFrames, 0);
-		m_backBuffer.assign(pFormat->nBlockAlign * numFrames, 0);
+		const unsigned slots=m_AsioDevice.GetConfig().isOutput ? 2u : 3u;
+		for (unsigned i=0;i<slots;++i)
+			m_buffers[i].assign(pFormat->nBlockAlign * numFrames,0);
 
-		// Optional independent WASAPI stream output. It receives the processed mix
-		// from the callback and never participates in the ASIO device's render path.
+		// Queue the game-rate mix independently of the ASIO device clock.
 		m_StreamOutput.reset();
 		m_bridge.reset();
 		if (m_AsioDevice.GetConfig().isOutput)
@@ -250,24 +250,37 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 			m_converted.resize(2 * maxFrames);
 			m_bridge = std::make_unique<RateBridge>(output ? pFormat->nSamplesPerSec : m_AsioSampleRate,
 				output ? m_AsioSampleRate : pFormat->nSamplesPerSec, maxFrames,!output && pFormat->nChannels==1);
-            if (m_debug) RS_INFO << "  ASIO Kaiser " << m_bridge->Delay()*2+1 << " taps, delay "
-                << 1000.*m_bridge->Delay()/(output?pFormat->nSamplesPerSec:m_AsioSampleRate) << " ms" << std::endl;
 		}
+        if (m_debug) {
+            const auto latency=m_AsioSharedHost.SetupLatency(output);
+            const double filterMs=m_bridge ? 1000.*m_bridge->Delay()/(output?pFormat->nSamplesPerSec:m_AsioSampleRate) : 0.;
+            const auto direction=output ? "output" : "input";
+            const auto taps=m_bridge ? m_bridge->Delay()*2+1 : 0u;
+            if (latency>=0) {
+                const double driverMs=1000.*latency/m_AsioSampleRate;
+                RS_INFO << "  ASIO " << direction << " delay: driver " << driverMs << " ms + FIR "
+                    << filterMs << " ms (" << taps << " taps) = " << driverMs+filterMs << " ms" << std::endl;
+            } else {
+                RS_INFO << "  ASIO " << direction << " delay: driver unknown, FIR " << filterMs
+                    << " ms (" << taps << " taps)" << std::endl;
+            }
+        }
 		// Select the common direct route once. Mixed and mirrored channels use the general path.
-		m_fastFloat = !resample && numFrames >= 8 && m_gameSampleType == ASIOSTFloat32LSB &&
+		const bool avxRoute = asioNumFrames >= 8 &&
 			(m_routes[0].type == ASIOSTFloat32LSB || m_routes[0].type == ASIOSTInt32LSB) &&
 			(output ? pFormat->nChannels == 2 && m_routes.size() == 2 && m_routes[0].mix == 0 &&
 				m_routes[1].mix == 1 && m_routes[0].type == m_routes[1].type :
 				pFormat->nChannels == 1 && m_routes.size() == 1) && SupportsAvx2();
+		m_avxRender = output && avxRoute;
+		m_fastFloat = avxRoute && !resample && m_gameSampleType == ASIOSTFloat32LSB;
+		m_seenSync = m_AsioSharedHost.SyncGeneration();
 		if (output) m_RenderClient = new RSAsioAudioRenderClient(*this);
 		else m_CaptureClient = new RSAsioAudioCaptureClient(*this);
 		m_UsingEventHandle = useEventCallback;
 		if (!output) {
             LARGE_INTEGER frequency{};
             QueryPerformanceFrequency(&frequency);
-            m_cachedLatency=m_AsioSharedHost.InputLatency();
-            m_qpcHz=frequency.QuadPart;
-            m_captureTicks=(uint64_t(m_cachedLatency+(m_bridge?m_bridge->Delay():0))*m_qpcHz)/m_AsioSampleRate;
+            m_ticksPerFrame=double(frequency.QuadPart)/m_AsioSampleRate;
         }
         m_AsioSharedHost.AddBufferSwitchListener(this);
         setup.rollback=false;
@@ -294,6 +307,7 @@ HRESULT RSAsioAudioClient::GetBufferSize(UINT32 *pNumBufferFrames)
 	if (!m_AsioSharedHost.IsValid())
 		return AUDCLNT_E_DEVICE_INVALIDATED;
 
+	m_AsioSharedHost.RefreshLatencyIfNeeded();
 	*pNumBufferFrames = m_bufferNumFrames;
 
 	return S_OK;
@@ -314,7 +328,11 @@ HRESULT RSAsioAudioClient::GetStreamLatency(REFERENCE_TIME *phnsLatency)
 	if (!m_AsioSharedHost.GetLatencyTime(in, out))
 		return E_FAIL;
 
-	*phnsLatency = m_AsioDevice.GetConfig().isOutput ? out : in;
+	const bool output = m_AsioDevice.GetConfig().isOutput;
+	*phnsLatency = output ? out : in;
+	if (m_bridge)
+		*phnsLatency += AudioFramesToDuration(m_bridge->Delay(),
+			output ? m_WaveFormat.Format.nSamplesPerSec : m_AsioSampleRate);
 
 	return S_OK;
 }
@@ -327,22 +345,15 @@ HRESULT RSAsioAudioClient::GetCurrentPadding(UINT32 *pNumPaddingFrames)
 	if (!m_IsInitialized)
 		return AUDCLNT_E_NOT_INITIALIZED;
 
-	std::lock_guard<std::mutex> g(m_bufferMutex);
+	if (!m_AsioSharedHost.IsValid())
+		return AUDCLNT_E_DEVICE_INVALIDATED;
 
-	bool isBufferWaiting = false;
-
-	if (m_AsioDevice.GetConfig().isOutput)
-	{
-		if (m_RenderClient)
-			isBufferWaiting = m_RenderClient->HasNewBufferWaiting() || m_RenderClient->HasOutstandingBuffer();
-		*pNumPaddingFrames = isBufferWaiting ? 0 : m_bufferNumFrames;
-	}
-	else
-	{
-		if (m_CaptureClient)
-			isBufferWaiting = m_CaptureClient->HasNewBufferWaiting();
-		const auto replay=m_CaptureClient ? m_CaptureClient->ReplaySize() : 0;
-        *pNumPaddingFrames = replay ? replay : isBufferWaiting ? m_frontBufferFrames : 0;
+	if (m_RenderClient) {
+		const bool free = m_RenderClient->HasNewBufferWaiting() || m_RenderClient->HasOutstandingBuffer();
+		*pNumPaddingFrames = free ? 0 : m_bufferNumFrames;
+	} else {
+		const auto replay = m_CaptureClient->ReplaySize();
+		*pNumPaddingFrames = replay ? replay : m_CaptureClient->PendingFrames();
 	}
 
 	return S_OK;
@@ -430,6 +441,7 @@ HRESULT RSAsioAudioClient::GetDevicePeriod(REFERENCE_TIME *phnsDefaultDevicePeri
 	if (!m_AsioSharedHost.IsValid())
 		return AUDCLNT_E_DEVICE_INVALIDATED;
 
+	if (m_IsInitialized) m_AsioSharedHost.RefreshLatencyIfNeeded();
 	const auto period = m_IsInitialized ? AudioFramesToDuration(m_AsioSharedHost.GetBufferNumFrames(), m_AsioSampleRate) : MilisecsToRefTime(3);
 	if (phnsDefaultDevicePeriod)
 	{
@@ -459,19 +471,30 @@ HRESULT RSAsioAudioClient::Start()
 	if (m_IsStarted)
 		return AUDCLNT_E_NOT_STOPPED;
 
+	m_AsioSharedHost.RefreshLatencyIfNeeded();
 	if (m_StreamOutput) {
         if (m_submitTime) { *m_submitTime={}; m_submitTime->Init(); }
         m_StreamOutput->Start();
     }
 	{
-		std::lock_guard<std::mutex> lock(m_bufferMutex);
         // Stop pauses the stream. Only Reset discards its audio and position.
-        if (m_StreamOutput && m_BuffersWereSwapped) {
-            float gain=1;
-            m_AsioDevice.GetSoftwareVolumeScalar(&gain);
-            PublishStream(m_frontBuffer.data(),gain);
+        if (m_StreamOutput && m_renderReady) {
+            if (m_mixReady) {
+                // Resuming an unplayed block must not advance its ramp twice.
+                m_StreamOutput->PushFloatInterleaved(m_streamMix.data(),m_bufferNumFrames,2);
+            } else {
+                float gain=m_submittedGain;
+                if (gain<0) {
+                    gain=1;
+                    m_AsioDevice.GetSoftwareVolumeScalar(&gain);
+                }
+                CommitStreamMix(PublishStream(m_buffers[m_front].data(),gain),gain);
+            }
         }
-		if (m_debug) m_skippedBufferSwitches.store(0, std::memory_order_relaxed);
+        if (m_debug) {
+            m_silenceFrames=m_replacedPackets=0;
+            m_renderPrimed=false;
+        }
 		m_IsStarted = true;
 		if (m_UsingEventHandle && ((m_RenderClient && m_RenderClient->HasNewBufferWaiting()) ||
             (m_CaptureClient && (m_CaptureClient->HasNewBufferWaiting() || m_CaptureClient->ReplaySize()))))
@@ -481,10 +504,8 @@ HRESULT RSAsioAudioClient::Start()
 	// start ASIO streaming
 	if (m_AsioSharedHost.Start() != ASE_OK)
 	{
-		{
-			std::lock_guard<std::mutex> lock(m_bufferMutex);
-			m_IsStarted = false;
-		}
+		m_IsStarted = false;
+		m_AsioSharedHost.DrainCallbacks();
 		if (m_StreamOutput)
 			m_StreamOutput->Stop();
 		return E_FAIL;
@@ -500,16 +521,13 @@ HRESULT RSAsioAudioClient::Stop()
 	if (!m_IsInitialized)
 		return AUDCLNT_E_NOT_INITIALIZED;
 
-	if (m_IsStarted)
-	{
-		m_AsioSharedHost.Stop();
-	}
+	if (!m_IsStarted) return S_FALSE;
+	m_AsioSharedHost.Stop();
 
-	// Quiesce a shared driver callback before stopping the stream worker.
-	{
-		std::lock_guard<std::mutex> g2(m_bufferMutex);
-		m_IsStarted = false;
-	}
+	// Other endpoints can keep the driver alive. Wait only on the control
+	// thread before allowing the caller to close the event or reset buffers.
+	m_IsStarted = false;
+	m_AsioSharedHost.DrainCallbacks();
 
 	if (m_StreamOutput)
 		m_StreamOutput->Stop();
@@ -517,10 +535,10 @@ HRESULT RSAsioAudioClient::Stop()
         RS_INFO << "Stream.Output: ReleaseBuffer to queue avg/max us "
             << m_submitTime->ticks*m_submitTime->us/m_submitTime->count << "/"
             << m_submitTime->longest*m_submitTime->us << std::endl;
-    const uint64_t skipped = m_debug ? m_skippedBufferSwitches.exchange(0, std::memory_order_relaxed) : 0;
-	if (skipped > 0)
-		RS_INFO << m_AsioDevice.GetIdRef() << " skipped " << skipped
-			<< " ASIO buffer callbacks because the audio buffer was busy" << std::endl;
+	if (m_debug && m_RenderClient)
+		RS_INFO << "ASIO render: implicit silence after priming (game frames) " << m_silenceFrames << std::endl;
+	if (m_debug && m_CaptureClient)
+		RS_INFO << "ASIO capture: unread packets replaced " << m_replacedPackets << std::endl;
 
 	return S_OK;
 }
@@ -535,10 +553,9 @@ HRESULT RSAsioAudioClient::Reset()
 	if (m_IsStarted)
 		return AUDCLNT_E_NOT_STOPPED;
 
-	std::lock_guard<std::mutex> lock(m_bufferMutex);
 	if ((m_RenderClient && m_RenderClient->HasOutstandingBuffer()) ||
 		(m_CaptureClient && m_CaptureClient->HasOutstandingBuffer())) return AUDCLNT_E_BUFFER_OPERATION_PENDING;
-	m_BuffersWereSwapped = false;
+	m_renderReady = false;
 	if (m_RenderClient) m_RenderClient->ResetPending(true);
 	if (m_CaptureClient) m_CaptureClient->ResetPending(false);
 	ResetResamplerState();
@@ -645,111 +662,132 @@ HRESULT RSAsioAudioClient::InitializeSharedAudioStream(DWORD StreamFlags, UINT32
 	return E_NOTIMPL;
 }
 
-void RSAsioAudioClient::PublishStream(const BYTE* data,float gain)
+bool RSAsioAudioClient::PublishStream(const BYTE* data,float gain)
 {
     // The producer is ReleaseBuffer, or Start for a pre-filled block.
     if (m_gameSampleType==ASIOSTFloat32LSB && m_WaveFormat.Format.nChannels==2 &&
         gain==1 && (m_streamGain<0 || m_streamGain==1)) {
         m_StreamOutput->PushFloatInterleaved(reinterpret_cast<const float*>(data),m_bufferNumFrames,2);
         m_streamGain=1;
-        return;
+        m_streamGainFrames=0;
+        return false;
     }
+    const bool useMix = m_bridge || gain!=1 || (m_streamGain>=0 && m_streamGain!=gain);
     AudioProcessing::ToFloatStereo(data,m_gameSampleType,m_WaveFormat.Format.nChannels,m_bufferNumFrames,m_streamMix.data());
     AudioProcessing::Ramp(m_streamMix.data(),m_bufferNumFrames,gain,m_streamGain,m_streamGainFrames,m_WaveFormat.Format.nSamplesPerSec);
     m_StreamOutput->PushFloatInterleaved(m_streamMix.data(),m_bufferNumFrames,2);
+    return useMix;
+}
+
+// Publish one gain snapshot for both outputs. Keep the raw route for unity
+// PCM so that enabling the stream cannot truncate the ASIO integer samples.
+void RSAsioAudioClient::CommitStreamMix(bool prepared,float gain)
+{
+    m_submittedGain=gain;
+    m_mixReady=prepared;
 }
 
 void RSAsioAudioClient::SubmitBuffer(bool silent)
 {
 	const auto start=m_submitTime?AudioTiming::Now():0;
-    if (silent) memset(m_backBuffer.data(), 0, m_backBuffer.size());
+    if (silent) memset(m_buffers[m_back].data(), 0, m_buffers[m_back].size());
     // The outstanding render buffer belongs to the game until the swap.
     // Serialize with Start/Stop, but leave the callback mutex free during conversion.
-    std::unique_lock<std::mutex> control(m_controlMutex,std::defer_lock);
-    if (m_StreamOutput) control.lock();
+    std::lock_guard<std::mutex> control(m_controlMutex);
+    float gain=-1;
+    bool prepared=false;
     if (m_StreamOutput && m_IsStarted) {
-        float gain=1;
+        gain=1;
         m_AsioDevice.GetSoftwareVolumeScalar(&gain);
-        PublishStream(m_backBuffer.data(),gain);
+        prepared=PublishStream(m_buffers[m_back].data(),gain);
         if (m_submitTime) m_submitTime->Observe(AudioTiming::Now()-start);
     }
-    std::lock_guard<std::mutex> lock(m_bufferMutex);
-    SwapBuffersLocked();
+    CommitStreamMix(prepared,gain);
+    std::swap(m_front,m_back);
     m_silent=silent;
-    m_BuffersWereSwapped = true;
+    m_renderReady.store(true,std::memory_order_release);
 }
 
-void RSAsioAudioClient::SwapBuffersLocked()
+bool RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx,unsigned syncGeneration)
 {
-	std::swap(m_frontBuffer, m_backBuffer);
-	std::swap(m_frontBufferFrames, m_backBufferFrames);
-}
-
-bool RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx,bool resync)
-{
-    std::unique_lock<std::mutex> lock(m_bufferMutex, std::try_to_lock);
-    if (!lock)
-    {
-        if (m_debug) m_skippedBufferSwitches.fetch_add(1, std::memory_order_relaxed);
-        if (m_CaptureClient) ++m_missed;
-        return false;
-    }
-    if (!m_IsStarted) { m_missed=0; return false; }
+    // Another endpoint can keep the shared driver running while we are paused.
+    if (!m_IsStarted.load()) return false;
     if (!m_AsioSharedHost.IsValid()) {
         if (m_EventHandle) SetEvent(m_EventHandle);
         return false;
     }
+    // Clients can start at different points in the hardware timeline.
+    const bool resync=syncGeneration!=m_seenSync;
+    m_seenSync=syncGeneration;
+    if (resync && m_bridge) m_bridge->Reset();
     if (m_CaptureClient) {
         const auto latency=m_AsioSharedHost.InputLatency();
-        if (latency && latency!=m_cachedLatency) {
-            m_cachedLatency=latency;
-            m_captureTicks=(uint64_t(latency+(m_bridge?m_bridge->Delay():0))*m_qpcHz)/m_AsioSampleRate;
+        m_firstFrameQpc=0;
+        if (latency>=0) {
+            const auto stamp=AudioTiming::Now();
+            if (m_bridge || latency!=m_cachedLatency) {
+                m_cachedLatency=latency;
+                // The next output can fall partway into the incoming ASIO block.
+                double delay=latency;
+                if (m_bridge) delay+=m_bridge->Delay()-m_bridge->NextInputOffset();
+                m_captureTicks=uint64_t(delay*m_ticksPerFrame+.5);
+            }
+            if (stamp>m_captureTicks) m_firstFrameQpc=stamp-m_captureTicks;
         }
-        const auto stamp=AudioTiming::Now();
-        m_firstFrameQpc=latency && stamp>m_captureTicks ? stamp-m_captureTicks : 0;
-        if (resync || m_missed) {
-            m_CaptureClient->Skip(m_missed*m_AsioSharedHost.GetBufferNumFrames()*m_WaveFormat.Format.nSamplesPerSec/m_AsioSampleRate);
-            m_missed=0;
-            if (m_bridge) m_bridge->Reset();
-        }
+        if (resync) m_CaptureClient->Skip(0);
     }
 
     const auto frames = m_AsioSharedHost.GetBufferNumFrames();
     const auto& fmt = m_WaveFormat.Format;
-    float gain = 1.f;
-    m_AsioDevice.GetSoftwareVolumeScalar(&gain);
+    const bool fresh=m_RenderClient && m_renderReady.load(std::memory_order_acquire);
+    // When no packet is ready, the producer owns the render buffers and
+    // metadata. Only the callback's own converter may have residual audio.
+    if (m_RenderClient && !fresh && !m_bridge) {
+        if (m_debug && m_renderPrimed) m_silenceFrames+=frames;
+        return false;
+    }
+    const bool reuse=fresh && m_mixReady;
+    float gain = fresh ? m_submittedGain : -1.f;
+    if (gain<0) {
+        gain=1;
+        m_AsioDevice.GetSoftwareVolumeScalar(&gain);
+    }
     bool signal = false, written=false;
-    float* const mix = m_mix.data();
+    float* const mix = reuse ? m_streamMix.data() : m_mix.data();
+    if (reuse) {
+        m_previousGain=m_streamGain;
+        m_gainFrames=m_streamGainFrames;
+    }
     // Volume transitions retain the existing sample-by-sample ramp.
-    const bool direct = m_fastFloat && std::isfinite(gain) && (m_previousGain < 0 || m_previousGain == gain);
+    const bool direct = m_fastFloat && !reuse && std::isfinite(gain) && (m_previousGain < 0 || m_previousGain == gain);
 
     if (m_RenderClient)
     {
-        const bool fresh = m_BuffersWereSwapped;
-        const bool process = m_bridge || gain != 1.f || (m_previousGain >= 0 && m_previousGain != gain);
+        if (m_debug && fresh) m_renderPrimed=true;
+        const bool process = reuse || m_bridge || gain != 1.f || (m_previousGain >= 0 && m_previousGain != gain);
         const float* monitor = mix;
-        written=fresh || !!m_bridge;
-        if (written && m_routes.size()!=m_AsioSharedHost.ActiveOutputs()) m_AsioSharedHost.ClearOutputs(buffIdx);
         uint32_t streamed = frames;
         const bool silence=fresh && m_silent && !m_bridge;
+        // For a silent block the host clears every output once after dispatch.
+        written=!silence && (fresh || m_bridge);
+        if (written && m_routes.size()!=m_AsioSharedHost.ActiveOutputs()) m_AsioSharedHost.ClearOutputs(buffIdx);
         if (silence) {
-            written=false;
             m_previousGain=gain;
             m_gainFrames=0;
         }
         else if (fresh && direct)
         {
-            RenderAvx2((const float*)m_frontBuffer.data(), m_routes[0].buffer->buffers[buffIdx],
-                m_routes[1].buffer->buffers[buffIdx], nullptr,
+            RenderAvx2((const float*)m_buffers[m_front].data(), m_routes[0].buffer->buffers[buffIdx],
+                m_routes[1].buffer->buffers[buffIdx],
                 frames, gain, m_routes[0].type == ASIOSTInt32LSB);
             m_previousGain = gain;
         }
-        else if (fresh && process)
+        else if (fresh && process && !reuse)
         {
-            AudioProcessing::ToFloatStereo(m_frontBuffer.data(), m_gameSampleType, fmt.nChannels, m_bufferNumFrames, mix);
+            AudioProcessing::ToFloatStereo(m_buffers[m_front].data(), m_gameSampleType, fmt.nChannels, m_bufferNumFrames, mix);
             AudioProcessing::Ramp(mix,m_bufferNumFrames,gain,m_previousGain,m_gainFrames,fmt.nSamplesPerSec);
         }
-        else if (fresh)
+        else if (fresh && !reuse)
             m_previousGain = gain;
 
         if (m_bridge)
@@ -763,32 +801,40 @@ bool RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx,bool resync)
                 m_PendingRenderNotify = true;
             }
             const auto need = m_bridge->Needed(frames);
-            if (need>m_bridge->Available() && !m_bridge->Append(nullptr,need-m_bridge->Available())) return false;
+            if (need>m_bridge->Available()) {
+                const auto missing=need-m_bridge->Available();
+                if (!m_bridge->Append(nullptr,missing)) return false;
+                if (m_debug && m_renderPrimed) m_silenceFrames+=missing;
+            }
             m_bridge->Produce(m_converted.data(), frames, streamed);
             monitor = m_converted.data();
         }
         if (!silence && !direct && (fresh || m_bridge))
         {
-            for (const auto& ch : m_routes)
+            if (process && m_avxRender) {
+                RenderAvx2(monitor,m_routes[0].buffer->buffers[buffIdx],
+                    m_routes[1].buffer->buffers[buffIdx],frames,1.f,m_routes[0].type==ASIOSTInt32LSB);
+            } else for (const auto& ch : m_routes)
             {
                 const BYTE* src = process ? (const BYTE*)(monitor + ch.mix) :
-                    m_frontBuffer.data() + ch.mix * m_gameSampleBytes;
+                    m_buffers[m_front].data() + ch.mix * m_gameSampleBytes;
                 (process?ch.scaled:ch.raw)(src,process?2*sizeof(float):fmt.nBlockAlign,
                     (BYTE*)ch.buffer->buffers[buffIdx],ch.bytes,frames);
             }
         }
+        if (fresh) m_renderReady.store(false,std::memory_order_release);
         // A fractional phase can require one extra source sample for the next block.
         if (m_bridge ? m_PendingRenderNotify && m_bridge->Available() < m_bridge->Needed(frames) : fresh)
         {
             signal = m_RenderClient->NotifyNewBuffer();
             m_PendingRenderNotify = false;
         }
-        m_BuffersWereSwapped = false;
+
     }
     else if (direct)
     {
         const auto& ch = m_routes[0];
-        CaptureAvx2(ch.buffer->buffers[buffIdx], (float*)m_frontBuffer.data(), frames, gain,
+        CaptureAvx2(ch.buffer->buffers[buffIdx], (float*)m_buffers[m_front].data(), frames, gain,
             ch.type == ASIOSTInt32LSB);
         m_previousGain = gain;
         m_frontBufferFrames = frames;
@@ -800,10 +846,10 @@ bool RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx,bool resync)
         m_frontBufferFrames = frames;
         if (process && m_routes.size()<fmt.nChannels) std::fill_n(mix,2*frames,0.f);
         if (!process && m_routes.size() < fmt.nChannels)
-            std::fill(m_frontBuffer.begin(), m_frontBuffer.end(), 0);
+            std::fill(m_buffers[m_front].begin(), m_buffers[m_front].end(), 0);
         for (const auto& ch : m_routes)
         {
-            BYTE* dst = process ? (BYTE*)(mix + ch.mix) : m_frontBuffer.data() + ch.mix * m_gameSampleBytes;
+            BYTE* dst = process ? (BYTE*)(mix + ch.mix) : m_buffers[m_front].data() + ch.mix * m_gameSampleBytes;
             (process?ch.scaled:ch.raw)((BYTE*)ch.buffer->buffers[buffIdx],ch.bytes,
                 dst,process?2*sizeof(float):fmt.nBlockAlign,frames);
         }
@@ -815,8 +861,7 @@ bool RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx,bool resync)
             if (m_bridge)
             {
                 if (!m_bridge->Append(mix,frames)) {
-                    m_CaptureClient->Skip(uint64_t(m_bridge->Available())*fmt.nSamplesPerSec/m_AsioSampleRate);
-                    m_bridge->Reset();
+                    m_CaptureClient->Skip(m_bridge->SkipInput(0));
                     if (!m_bridge->Append(mix,frames)) return false;
                 }
                 uint32_t consumed;
@@ -826,14 +871,17 @@ bool RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx,bool resync)
             AudioProcessing::Ramp(captured,m_frontBufferFrames,gain,m_previousGain,m_gainFrames,fmt.nSamplesPerSec);
             AudioProcessing::CopyConvertFormat((BYTE*)captured, ASIOSTFloat32LSB,
                 fmt.nChannels == 1 ? 2*sizeof(float) : sizeof(float), m_frontBufferFrames * fmt.nChannels,
-                m_frontBuffer.data(), m_gameSampleType, m_gameSampleBytes);
+                m_buffers[m_front].data(), m_gameSampleType, m_gameSampleBytes);
         }
         else m_previousGain = gain;
         if (m_validBits && m_validBits<fmt.wBitsPerSample)
-            AudioProcessing::RoundValidBits(m_frontBuffer.data(),m_frontBufferFrames*fmt.nChannels,m_gameSampleBytes,m_validBits);
+            AudioProcessing::RoundValidBits(m_buffers[m_front].data(),m_frontBufferFrames*fmt.nChannels,m_gameSampleBytes,m_validBits);
         signal = m_frontBufferFrames && m_CaptureClient->NotifyNewBuffer();
     }
-    if (signal && m_UsingEventHandle && m_EventHandle) SetEvent(m_EventHandle);
+    if (m_debug && m_CaptureClient && m_frontBufferFrames && !signal) ++m_replacedPackets;
+    if (signal && m_UsingEventHandle && m_EventHandle) {
+        SetEvent(m_EventHandle);
+    }
     return written;
 }
 
@@ -907,7 +955,9 @@ void RSAsioAudioClient::UpdateChannelMap()
 
 void RSAsioAudioClient::ResetResamplerState()
 {
-	m_streamGain=m_previousGain=-1;
+	m_submittedGain=m_streamGain=m_previousGain=-1;
+    m_mixReady=false;
+    m_seenSync=m_AsioSharedHost.SyncGeneration();
     m_gainFrames=m_streamGainFrames=0;
 	m_PendingRenderNotify = false;
 	if (m_bridge) m_bridge->Reset();

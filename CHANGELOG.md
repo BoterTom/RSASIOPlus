@@ -1,5 +1,100 @@
 # Changelog
 
+## RSASIO+ 1.31
+
+### Highlights
+
+- **Lower Windows buffering on stable devices.** With a 10 ms audio period and enough endpoint capacity, adaptive mode can now step down from 15 to 13.75 to **12.5 ms** of queued Windows audio. It restores headroom if the playback thread starts waking late.
+- **Smoother recovery when game audio arrives late.** If Windows already has enough audio to keep playing, RSASIO+ can send a shorter packet, preserve the next samples and refill the queue without a fade.
+- **More reliable ASIO capture.** The driver callback no longer waits for the game's audio buffer lock. The game can hold a capture packet while the next one arrives, without adding a queued period.
+- **Less processing per block.** Compared with 1.2, the Windows stereo FIR renderer took **29.8% less time**. With a 48 kHz game and a 64-frame ASIO buffer, Float32 callbacks took **5.3% less time at 48 kHz**, **41.8% less at 44.1 kHz** and **51.4% less at 96 kHz**.
+
+**Upgrading from 1.2** — Close Rocksmith, back up your files and replace both `avrt.dll` and `RS_ASIO.dll` from `RSASIO-Plus-1.31-x86.zip`. Keep your working `RS_ASIO.ini`. The settings are unchanged. For a new installation, follow the [quick start](https://github.com/BoterTom/RSASIOPlus/blob/v1.31/README.md#quick-start). The supplied INI leaves the driver names blank and Windows streaming disabled.
+
+### Detailed changes since 1.2
+
+#### Windows streaming and startup
+
+- Calculate how many frames can be rendered before requesting a WASAPI buffer. Account for the fractional position, current clock correction and samples already held by the filter.
+- Defer up to one eighth of a Windows period when at least one full period plus one eighth will remain queued. Preserve sample order and FIR history across packets. Keep the existing fade for a real shortage.
+- Continue correcting the queue when each new game block supplies exactly one period. Count the outstanding shortfall once and suspend long-term drift learning until the queue catches up.
+- Separate packet sizing from rate selection. When rates match, delay the first switch to FIR if reading ahead would cause a gap. Avoid switching back to direct playback during recovery.
+- Allow up to one extra period of audio at startup, capped at 10 ms, to cover an immediate first Windows request. Let unused headroom drain gradually.
+- Fix a startup stall when the ring buffer cannot reach its threshold in whole game blocks. Keep the final block's extra samples and trim only a larger backlog. Recheck the queue if a startup notification is missed.
+
+#### Adaptive latency and clock synchronization
+
+- Control Windows endpoint fill separately from the source reserve. Wait at least 45 seconds after startup and require 15 quiet seconds before lowering the fill target. Step down by one eighth of a period to a minimum of 1.25 periods on eligible devices.
+- Use the actual wake interval and remaining Windows audio to detect scheduling pressure. Grow the target in small steps only when source audio is available. Fixed buffering remains available with `AdaptiveLatency=0`.
+- Distinguish late Windows wakeups from a temporary source shortage. After startup, two separate deferrals within one second can raise the source reserve by 0.25 ms, subject to a cooldown.
+- Sample `IAudioClock` about four times per second when available. Estimate relative clock drift over at least 12 seconds, reject stale or noisy samples and fall back to queue feedback when the clock is unavailable.
+
+#### ASIO playback, capture and timing
+
+- Publish completed playback buffers atomically and release them only after the callback finishes reading. Use atomic snapshots for pending frame counts and wait for active callbacks to finish before closing event handles.
+- Rotate three capture buffers with one pending packet. Preserve the packet on loan to the game, including its sample position and timestamp after `ReleaseBuffer(0)`. Flag discontinuities when unread input is replaced.
+- Track resynchronization requests per client and reset both conversion directions. Carry fractional sample positions across blocks and account for known skipped input when advancing capture positions.
+- Refresh driver latency outside the ASIO callback after a change notification. Distinguish a valid zero latency from an unknown value. Mark stale timestamps as unreliable while retaining the audio. Preserve new notifications received during a query.
+- Include filter delay in reported stream latency. Correct the first captured sample's timestamp for its fractional position in the incoming ASIO block.
+- Use one gain snapshot for both outputs. Reuse the prepared Float32 mix where possible, keep the direct PCM path at unity gain and avoid applying a pending block's volume ramp twice after restart.
+- Avoid clearing partially routed outputs twice when a playback block is silent.
+
+#### Resampling, PCM and memory
+
+- Use a symmetric 121-tap equiripple halfband filter for fixed 96 → 48 kHz conversion. Its group delay drops from 64 to 60 input frames, or **0.667 to 0.625 ms**. Windows clock correction at nominal 48 kHz retains the 81-tap Kaiser filter. Matching-rate ASIO bypasses conversion.
+- Process contiguous stereo Float32 blocks in one AVX2 FIR call. Keep the per-sample path for fades, shortages and oversized packets. Retain double-precision accumulation.
+- Add AVX2 and SSE2 kernels for fixed mono FIR processing, vectorize symmetric integer downsampling and prepare zero coefficients once. Reuse the AVX2 output converter after resampling.
+- Extend vectorized PCM conversion, consolidate Float32 checks for non-finite samples and remove the unused stream copy from the ASIO renderer.
+- Store fixed mono samples in one channel and mirror only the history needed by the FIR. A 1,024-frame stereo ring with 129 taps now uses **9,216 bytes** for samples, down from 16,384 bytes.
+
+#### Diagnostics and regression tests
+
+- Report source underruns, short packets, newly deferred frames, largest outstanding shortfall and empty Windows padding readings separately. Show the minimum free reserve after FIR lookahead, endpoint fill, combined queue depth and time to the reserve floor.
+- Record clock drift, the longest game submission interval, implicit ASIO silence and unread capture replacements. Keep up to eight incident snapshots for the closing log. Show driver and filter delays separately and remove duplicate shutdown statistics.
+- Check short packet continuity, startup with whole game blocks, clock drift and fallback, ASIO buffer ownership, resynchronization, restart and latency notifications. The synthetic suite passed eight game/driver rate pairs and all four logging/debug combinations.
+- Test the fixed filter's frequency response and spectral images on converted tones. Verify impulse peak positions across block boundaries in 12 mono and stereo cases. Add `-BenchmarkOnly` support for running the ASIO comparison against upstream sources.
+
+### Performance measurements
+
+Mean processing time per block, measured in microseconds. Lower is better.
+
+| Path · game / driver format | Frames | 1.2 | 1.31 | Time saved |
+| --- | ---: | ---: | ---: | ---: |
+| Windows · dynamic FIR | 480 | 31.149 µs | 21.877 µs | 29.8% |
+| Windows · direct | 480 | 0.288 µs | 0.286 µs | 0.7% |
+| ASIO 48 kHz · Float32 / Float32 | 32 | 0.5476 µs | 0.5113 µs | 6.6% |
+| ASIO 48 kHz · Float32 / Float32 | 64 | 0.5635 µs | 0.5335 µs | 5.3% |
+| ASIO 44.1 kHz · Float32 / Float32 | 64 | 9.5848 µs | 5.5746 µs | 41.8% |
+| ASIO 96 kHz · Float32 / Float32 | 64 | 5.9872 µs | 2.9078 µs | 51.4% |
+| ASIO 48 kHz · Float32 / Int32 | 64 | 0.6072 µs | 0.5732 µs | 5.6% |
+| ASIO 48 kHz · PCM16 / Int32 | 64 | 1.5495 µs | 1.5113 µs | 2.5% |
+
+<details>
+<summary>More ASIO block sizes at 48 kHz</summary>
+
+| Path · game / driver format | Frames | 1.2 | 1.31 | Time saved |
+| --- | ---: | ---: | ---: | ---: |
+| ASIO 48 kHz · Float32 / Float32 | 128 | 0.5883 µs | 0.5641 µs | 4.1% |
+| ASIO 48 kHz · Float32 / Float32 | 256 | 0.6446 µs | 0.6047 µs | 6.2% |
+| ASIO 48 kHz · PCM16 / Int32 | 32 | 1.0556 µs | 1.0267 µs | 2.7% |
+| ASIO 48 kHz · PCM16 / Int32 | 128 | 2.5346 µs | 2.5010 µs | 1.3% |
+| ASIO 48 kHz · PCM16 / Int32 | 256 | 4.4784 µs | 4.4782 µs | <0.1% |
+| ASIO 48 kHz · Float32 / Int32 | 32 | 0.5808 µs | 0.5444 µs | 6.3% |
+| ASIO 48 kHz · Float32 / Int32 | 128 | 0.6682 µs | 0.6171 µs | 7.6% |
+| ASIO 48 kHz · Float32 / Int32 | 256 | 0.7615 µs | 0.7157 µs | 6.0% |
+
+</details>
+
+**Method.** One optimized Windows x86 run per version on the same system. The 1.31 measurements use the final test build with the same audio code as the release. The [ASIO benchmark](https://github.com/BoterTom/RSASIOPlus/blob/v1.31/tests/CallbackBench.cpp) averaged 30,000 callbacks after warmup with a simulated 48 kHz game, mono capture, stereo playback and Windows streaming disabled. The [Windows benchmark](https://github.com/BoterTom/RSASIOPlus/blob/v1.31/tests/StreamBench.cpp) timed the renderer alone across 2,000 stereo blocks after warmup. The dynamic FIR test alternated between ±200 ppm of clock correction.
+
+Small differences can reflect scheduling noise. These timings measure audio processing work. Total game CPU usage and guitar-to-headphones latency depend on the rest of the system. The 2.5 ms reduction above applies to the Windows fill target when the device can sustain it. Measuring end-to-end latency requires a hardware loopback.
+
+**Recovery check.** After a six-frame shortage, a simulated 48 kHz endpoint received exactly 480 frames per wake for 1,200 periods. Playback stayed continuous in both runs. The 720-frame fill recovered after 0.69 s starting on FIR and 2.49 s starting on direct playback. These durations describe the queue refilling while audio continued to play.
+
+**Filter check.** The fixed 96 → 48 kHz filter measured a maximum linear gain error of 5.96 × 10⁻⁶ through 21 kHz and a maximum stopband amplitude of 5.93 × 10⁻⁶ from 28 kHz.
+
+[Full source comparison from v1.2 to v1.31](https://github.com/BoterTom/RSASIOPlus/compare/v1.2...v1.31)
+
 ## RSASIO+ 1.2
 
 ### Highlights

@@ -22,7 +22,7 @@ foreach ($tag in $label,'RSASIO_GetVersion','adaptivelatency','autoreconnect','s
 $ini = Get-Content -Raw -LiteralPath $files[2]
 if (!$ini.StartsWith("; $label`n") -and !$ini.StartsWith("; $label`r`n")) { throw "INI version mismatch" }
 if ($ini -match '(?im)^Driver=\S' -or $ini -match '(?im)^CheckForUpdates=') { throw "Unexpected device or updater setting" }
-if (!$binary.Contains("ASIO Kaiser") -or !$binary.Contains("ReleaseBuffer to queue")) { throw "Unexpected engine build" }
+if (!$binary.Contains("deferred packets/frames") -or !$binary.Contains("ReleaseBuffer to queue")) { throw "Unexpected engine build" }
 if (!$ini.Contains('[Stream.Output]') -or $ini.Contains('[Stream.Output2]')) { throw 'Unexpected configuration' }
 New-Item -ItemType Directory -Path $folder | Out-Null
 Copy-Item -LiteralPath $files -Destination $folder

@@ -1,5 +1,6 @@
 #pragma once
 #define RS_FIR_KAISER 1
+#define RS_FIR_BLOCK 1
 
 #include "FirDispatch.h"
 #include <array>
@@ -43,6 +44,25 @@ class PolyphaseResampler
         std::vector<float> coeff;
         explicit Bank(Spec s) : spec(s), coeff(s.taps*(s.phases + !s.fixed))
         {
+            if (s.fixed && s.phases == 1 && s.taps == 121 && s.cutoff == .5) {
+                // Weighted Remez halfband, 96 -> 48 kHz only. Symmetric odd
+                // offsets about tap 60. Passband weight 98 through 21 kHz,
+                // 1 through 22 kHz. Exact unity DC after float rounding.
+                static constexpr float odd[] = {
+                    .3179380000f, -.1049916819f, .06182404608f, -.04292972386f,
+                    .03214927018f, -.02507985942f, .02003286220f, -.01622184180f,
+                    .01323323324f, -.01082735416f, .008857217617f, -.007225422654f,
+                    .005866174586f, -.004730781075f, .003783876309f, -.002996366005f,
+                    .002345922869f, -.001812347211f, .001379648689f, -.001032288652f,
+                    .0007579550147f, -.0005441163084f, .0003811383795f, -.0002588984498f,
+                    .0001700895373f, -.0001067686680f, .00006378212856f, -.00003518388985f,
+                    .00001776287172f, -.000008345643437f
+                };
+                coeff[60] = .5f;
+                for (unsigned i=0; i<30; ++i)
+                    coeff[59-2*i] = coeff[61+2*i] = odd[i];
+                return;
+            }
             const double mid = s.taps/2;
             const double pi = 3.14159265358979323846;
             const double scale = 1 / I0(s.beta);
@@ -60,6 +80,15 @@ class PolyphaseResampler
                 }
                 const float inv = float(1/sum);
                 for (unsigned i=0; i<s.taps; ++i) row[i] *= inv;
+            }
+            // The original decimator omitted these exact sinc zeros in its
+            // hot loop. Make them explicit once, including for SIMD paths.
+            if (s.fixed && s.phases == 1 && s.cutoff < 1) {
+                const unsigned stride = unsigned(std::round(1/s.cutoff));
+                if ((stride == 2 || stride == 4 || stride == 8) && s.cutoff*stride == 1) {
+                    for (unsigned i = stride; i <= s.taps/2; i += stride)
+                        coeff[s.taps/2 - i] = coeff[s.taps/2 + i] = 0.f;
+                }
             }
             // Phase one is exactly phase zero advanced by one source frame.
             if (!s.fixed) std::copy_n(coeff.data(), s.taps-1, coeff.data()+s.phases*s.taps+1);
@@ -100,6 +129,7 @@ public:
                 s.cutoff = 1/ratio;
                 s.beta = 9.5;
                 if (dstRate < 44100) s.cutoff *= .94;
+                if (fixed && phases == 1 && dstRate == 48000 && ratio == 2.) s.taps = 121;
             }
         }
         m_bank = Acquire(s);
@@ -112,35 +142,71 @@ public:
 
     void Process(const float* input, double phase, float& l, float& r) const
     {
-        if (!input || !m_bank) { l = r = 0; return; }
-        const double p = (std::max)(0., (std::min)(phase, 0.999999999))*PhaseCount;
+        if (!input || !m_bank || Fixed()) { l = r = 0; return; }
+        const double p = (std::max)(0., (std::min)(phase, 0x1.fffffffffffffp-1))*PhaseCount;
         const unsigned index = unsigned(p);
         const float* row = m_bank->coeff.data() + index*Taps();
         Dot<false>(input, row, row+Taps(), float(p-index), l,r);
     }
+    // Dynamic fractional-delay bank only. The caller supplies enough input
+    // for Taps() + floor(phase + (frames - 1)*step) interleaved frames.
+    void ProcessBlock(const float* input, double phase, double step, float* dstStereo, uint32_t frames) const
+    {
+        if (!frames) return;
+        if (!input || !m_bank || Fixed()) {
+            std::fill_n(dstStereo, 2*frames, 0.f);
+            return;
+        }
+#if RS_FIR_DISPATCH
+        if (m_avx2)
+            return FirBlockAvx2(input, phase, step, m_bank->coeff.data(), Taps(), PhaseCount, dstStereo, frames);
+#endif
+        for (uint32_t i = 0; i < frames; ++i, dstStereo += 2) {
+            const double position = phase + double(i)*step;
+            const auto first = uint32_t(position);
+            Process(input + 2*first, position-first, dstStereo[0], dstStereo[1]);
+        }
+    }
+    // Fixed mono input uses one contiguous sample per frame, stereo uses two.
     void ProcessFixed(const float* input, unsigned phase, bool mono, float& l, float& r) const
     {
         const auto& s = m_bank->spec;
         if (!phase && s.cutoff == 1) {
-            l = input[s.taps-1]; r = mono ? l : input[s.taps]; return;
+            l = input[mono ? s.taps/2 : s.taps-1]; r = mono ? l : input[s.taps]; return;
         }
         const float* row = m_bank->coeff.data() + phase*s.taps;
-        if (!phase && s.phases == 1) {
-            // Integer decimation: fold symmetric pairs and skip exact sinc zeros.
-            const unsigned stride = unsigned(std::round(1/s.cutoff));
+        if (mono) {
+#if RS_FIR_DISPATCH
+            if (m_avx2) { l=r=FirMonoAvx2(input,row,s.taps); return; }
+#endif
+            unsigned i = 0;
+            double sum = 0;
+#if defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+            __m128d lo = _mm_setzero_pd(), hi = lo;
+            for (; i+4<=s.taps; i+=4) {
+                const __m128 x = _mm_loadu_ps(input+i), c = _mm_loadu_ps(row+i);
+                lo = _mm_add_pd(lo, _mm_mul_pd(_mm_cvtps_pd(x), _mm_cvtps_pd(c)));
+                hi = _mm_add_pd(hi, _mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(x,x)),
+                                                _mm_cvtps_pd(_mm_movehl_ps(c,c))));
+            }
+            const auto pair = _mm_add_pd(lo, hi);
+            sum = _mm_cvtsd_f64(pair) + _mm_cvtsd_f64(_mm_unpackhi_pd(pair,pair));
+#endif
+            for (; i<s.taps; ++i) sum += double(input[i])*row[i];
+            l=r=float(sum);
+        } else if (s.phases == 1) {
             const unsigned mid = s.taps/2;
+#if RS_FIR_DISPATCH
+            if (m_avx2) return FirDecimateAvx2(input, row, mid, l, r);
+#endif
             double a = double(input[2*mid])*row[mid], b = double(input[2*mid+1])*row[mid];
             for (unsigned i=1; i<=mid; ++i) {
-                if ((stride == 2 || stride == 4 || stride == 8) && (i & (stride-1)) == 0 && s.cutoff*stride == 1) continue;
+                if (row[mid-i] == 0) continue;
                 const unsigned x = 2*(mid-i), y = 2*(mid+i);
                 a += (double(input[x])+input[y])*row[mid-i];
-                if (!mono) b += (double(input[x+1])+input[y+1])*row[mid-i];
+                b += (double(input[x+1])+input[y+1])*row[mid-i];
             }
-            l=float(a); r=mono?l:float(b);
-        } else if (mono) {
-            double sum = 0;
-            for (unsigned i=0; i<s.taps; ++i) sum += double(input[2*i])*row[i];
-            l=r=float(sum);
+            l=float(a); r=float(b);
         } else Dot<true>(input,row,row,0,l,r);
     }
 private:

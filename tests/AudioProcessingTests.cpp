@@ -16,29 +16,30 @@ static void TestDirectRoutes()
     for (unsigned n=8; n<=257; ++n)
     for (float gain : {0.f,0.17f,0.5f,1.f,2.f})
     {
-        std::vector<float> input(n*2), copy(n*2), mix(n*2), left(n), right(n), captured(n);
+        std::vector<float> input(n*2), copy(n*2), left(n), right(n), captured(n);
         std::vector<int> l(n), r(n);
         for (auto& x : input) { auto bits = random(); memcpy(&x,&bits,4); }
         std::copy(std::begin(edges),std::end(edges),input.begin());
         AudioProcessing::ToFloatStereo((BYTE*)input.data(),ASIOSTFloat32LSB,2,n,copy.data());
         for (unsigned j=0;j<2*n;++j)
             CHECK(copy[j]==(std::isfinite(input[j])?input[j]:0.f));
-        RenderAvx2(input.data(),l.data(),r.data(),mix.data(),n,gain,true);
-        RenderAvx2(input.data(),left.data(),right.data(),nullptr,n,gain,false);
+        RenderAvx2(input.data(),l.data(),r.data(),n,gain,true);
+        RenderAvx2(input.data(),left.data(),right.data(),n,gain,false);
         for (unsigned j=0;j<2*n;++j)
         {
             float v=copy[j]*gain;
             if (!std::isfinite(v)) v=0;
             const auto pcm=int(std::clamp(std::round(double(v)*2147483648.),-2147483648.,2147483647.));
-            CHECK(mix[j]==v && (j%2 ? right:left)[j/2]==v && (j%2 ? r:l)[j/2]==pcm);
+            CHECK((j%2 ? right:left)[j/2]==v && (j%2 ? r:l)[j/2]==pcm);
+            copy[j]=v;
         }
         for (auto& i:l) i=int(random());
         CaptureAvx2(l.data(),captured.data(),n,gain,true);
         for (unsigned j=0;j<n;++j) CHECK(captured[j]==float(l[j]/2147483648.)*gain);
         CaptureAvx2(input.data(),captured.data(),n,gain,false);
-        for (unsigned j=0;j<n;++j) CHECK(captured[j]==mix[j]);
+        for (unsigned j=0;j<n;++j) CHECK(captured[j]==copy[j]);
     }
-    std::cout<<"AVX2 stereo, stream copy, mono, PCM ties and tails passed\n";
+    std::cout<<"AVX2 stereo, mono, PCM ties and tails passed\n";
 }
 
 int main()
@@ -47,6 +48,16 @@ int main()
     TestDirectRoutes();
     CHECK(DurationToAudioFrames(AudioFramesToDuration(64,48000),48000)==64);
     int32_t wide[]={INT32_MAX,INT32_MIN,32767,32768,-32768,-32769};
+    float converted[6];
+    const auto from32 = GetConverter(ASIOSTInt32LSB,ASIOSTFloat32LSB);
+    CHECK(from32);
+    from32((BYTE*)wide,4,(BYTE*)converted,4,6);
+    for (int i=0; i<6; ++i) CHECK(converted[i]==wide[i]/2147483648.f);
+    float invalidFloat[] = {NAN,INFINITY,-INFINITY,0.f,1.5f,NAN};
+    const auto same32 = GetConverter(ASIOSTFloat32LSB,ASIOSTFloat32LSB);
+    CHECK(same32);
+    same32((BYTE*)invalidFloat,4,(BYTE*)converted,4,6);
+    for (int i=0; i<6; ++i) CHECK(converted[i]==(i==4 ? 1.5f : 0.f));
     int16_t shortPcm[6]{};
     CHECK(CopyConvertFormat((BYTE*)wide,ASIOSTInt32LSB,4,6,(BYTE*)shortPcm,ASIOSTInt16LSB,2));
     const int16_t expected[]={32767,-32768,0,1,-1,-1};

@@ -27,16 +27,16 @@ static void WriteAudioSampleInt(TInt value, BYTE* data)
 	memcpy(data + size - bytes, reinterpret_cast<const BYTE*>(&value) + sizeof(value) - bytes, bytes);
 }
 
-static bool AudioBlit(const BYTE* inData, const WORD inStride, BYTE* outData, const WORD outStride, const unsigned bytesPerSample, const DWORD numSamples)
+template<unsigned bytesPerSample>
+static void CopyPcm(const BYTE* inData, const WORD inStride, BYTE* outData, const WORD outStride, DWORD numSamples)
 {
 	if (inStride == bytesPerSample && outStride == bytesPerSample)
 	{
 		memmove(outData, inData, (size_t)numSamples * bytesPerSample);
-		return true;
+		return;
 	}
 	for (DWORD i = 0; i < numSamples; ++i, inData += inStride, outData += outStride)
 		memcpy(outData, inData, bytesPerSample);
-	return true;
 }
 
 template<unsigned inSampleSize, unsigned outSampleSize>
@@ -103,13 +103,22 @@ static void AudioCopyConvertI2F(const BYTE* inData, const WORD inStride, BYTE* o
 		std::int16_t,
 		std::int32_t>::type;
 
-    if constexpr (std::is_same_v<TFloatType,float> && inSampleSize<=3) {
+    if constexpr (std::is_same_v<TFloatType,float>) {
         if (inStride==inSampleSize && outStride==4) {
             const auto scale32=_mm_set1_ps(1.f/2147483648.f);
+            if constexpr (inSampleSize==2) {
+                for (;numSamples>=8;numSamples-=8,inData+=16,outData+=32) {
+                    const auto x=_mm_loadu_si128(reinterpret_cast<const __m128i*>(inData));
+                    _mm_storeu_ps((float*)outData,_mm_mul_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_setzero_si128(),x)),scale32));
+                    _mm_storeu_ps((float*)outData+4,_mm_mul_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(_mm_setzero_si128(),x)),scale32));
+                }
+            }
             for (;numSamples>=4;numSamples-=4,inData+=4*inSampleSize,outData+=16) {
                 __m128i x;
                 if constexpr (inSampleSize==2)
                     x=_mm_unpacklo_epi16(_mm_setzero_si128(),_mm_loadl_epi64((const __m128i*)inData));
+                else if constexpr (inSampleSize==4)
+                    x=_mm_loadu_si128(reinterpret_cast<const __m128i*>(inData));
                 else
                     x=_mm_setr_epi32(ReadAudioSampleInt<3,int32_t>(inData),ReadAudioSampleInt<3,int32_t>(inData+3),
                                      ReadAudioSampleInt<3,int32_t>(inData+6),ReadAudioSampleInt<3,int32_t>(inData+9));
@@ -129,9 +138,25 @@ static void AudioCopyConvertI2F(const BYTE* inData, const WORD inStride, BYTE* o
 	}
 }
 
-template<typename TInFloatType, typename TOutFloatType>
-static void AudioCopyConvertF2F(const BYTE* inData, const WORD inStride, BYTE* outData, const WORD outStride, const DWORD numSamples)
+void AudioProcessing::CopyFinite(float* dst, const float* src, DWORD samples)
 {
+    const auto absMask = _mm_set1_epi32(0x7fffffff);
+    const auto inf = _mm_set1_epi32(0x7f800000);
+    for (; samples >= 4; samples -= 4, src += 4, dst += 4) {
+        const auto bits = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src));
+        const auto valid = _mm_cmpgt_epi32(inf, _mm_and_si128(bits, absMask));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), _mm_and_si128(bits, valid));
+    }
+    for (DWORD i=0; i<samples; ++i) dst[i] = std::isfinite(src[i]) ? src[i] : 0.f;
+}
+
+template<typename TInFloatType, typename TOutFloatType>
+static void AudioCopyConvertF2F(const BYTE* inData, const WORD inStride, BYTE* outData, const WORD outStride, DWORD numSamples)
+{
+    if constexpr (std::is_same_v<TInFloatType,float> && std::is_same_v<TOutFloatType,float>) {
+        if (inStride == 4 && outStride == 4)
+            return AudioProcessing::CopyFinite((float*)outData, (const float*)inData, numSamples);
+    }
 	for (DWORD i = 0; i < numSamples; ++i)
 	{
 		const auto sample = *(const TInFloatType*)inData;
@@ -140,12 +165,6 @@ static void AudioCopyConvertF2F(const BYTE* inData, const WORD inStride, BYTE* o
 		inData += inStride;
 		outData += outStride;
 	}
-}
-
-template<unsigned size>
-static void CopyPcm(const BYTE* in,WORD si,BYTE* out,WORD so,DWORD n)
-{
-    AudioBlit(in,si,out,so,size,n);
 }
 
 AudioProcessing::Converter AudioProcessing::GetConverter(ASIOSampleType src,ASIOSampleType dst)
@@ -172,29 +191,7 @@ bool AudioProcessing::CopyConvertFormat(const BYTE* inData, ASIOSampleType inSam
 		inStride < inSampleSize || outStride < outSampleSize)
 		return false;
 
-	if (inSampleType == outSampleType && inSampleType != ASIOSTFloat32LSB && inSampleType != ASIOSTFloat64LSB)
-		return AudioBlit(inData, inStride, outData, outStride, inSampleSize, numFrames);
-	if (inSampleType == outSampleType)
-	{
-		if (inSampleType == ASIOSTFloat32LSB)
-		{
-			if (inStride == 4 && outStride == 4)
-			{
-				const auto absMask = _mm_set1_epi32(0x7fffffff);
-				const auto inf = _mm_set1_epi32(0x7f800000);
-				for (; numFrames >= 4; numFrames -= 4, inData += 16, outData += 16)
-				{
-					const auto bits = _mm_loadu_si128((const __m128i*)inData);
-					const auto valid = _mm_cmpgt_epi32(inf, _mm_and_si128(bits, absMask));
-					_mm_storeu_si128((__m128i*)outData, _mm_and_si128(bits, valid));
-				}
-			}
-			AudioCopyConvertF2F<float,float>(inData,inStride,outData,outStride,numFrames);
-		}
-		else AudioCopyConvertF2F<double,double>(inData,inStride,outData,outStride,numFrames);
-		return true;
-	}
-	const auto convert = GetFuncConvertMatrix()[inSampleType][outSampleType];
+	const auto convert = GetConverter(inSampleType, outSampleType);
 	if (!convert) return false;
 	convert(inData, inStride, outData, outStride, numFrames);
 	return true;
@@ -203,16 +200,6 @@ bool AudioProcessing::CopyConvertFormat(const BYTE* inData, ASIOSampleType inSam
 void AudioProcessing::ToFloatStereo(const BYTE* src, ASIOSampleType type, WORD channels, DWORD frames, float* dst)
 {
     const WORD bytes = GetAsioSampleTypeNumBytes(type);
-    if (type == ASIOSTInt16LSB && channels == 2)
-    {
-        const __m128 scale = _mm_set1_ps(1.f / 2147483648.f);
-        for (; frames >= 4; frames -= 4, src += 16, dst += 8)
-        {
-            const auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src));
-            _mm_storeu_ps(dst, _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_setzero_si128(), x)), scale));
-            _mm_storeu_ps(dst+4, _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(_mm_setzero_si128(), x)), scale));
-        }
-    }
     if (!frames) return;
     if (channels == 2)
         CopyConvertFormat(src, type, bytes, frames * 2, (BYTE*)dst, ASIOSTFloat32LSB, sizeof(float));

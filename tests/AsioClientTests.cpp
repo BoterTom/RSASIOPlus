@@ -2,6 +2,7 @@
 #include "../RS_ASIO/stdafx.h"
 #include "../RS_ASIO/RSAsioAudioClient.h"
 #include "../RS_ASIO/RSAsioDevice.h"
+#include "../RS_ASIO/Utils.h"
 #include "../RS_ASIO/Configurator.h"
 #include "Check.h"
 #include "../RS_ASIO/WasapiStreamOutput.h"
@@ -19,6 +20,9 @@ struct Driver : IAsioDriver {
     float left[2][64]{};
     short right[2][64]{};
     float in[2][64]{};
+    long latency=64;
+    unsigned latencyCalls=0;
+    bool notifyDuringQuery=false;
     Driver() { ++alive; }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void**) override { return E_NOINTERFACE; }
     ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
@@ -31,7 +35,15 @@ struct Driver : IAsioDriver {
     ASIOError start() override { CHECK(!running++); return ASE_OK; }
     ASIOError stop() override { CHECK(!--running); return ASE_OK; }
     ASIOError getChannels(long* a,long* b) override {*a=1;*b=2;return ASE_OK;}
-    ASIOError getLatencies(long* a,long* b) override {*a=*b=64;return ASE_OK;}
+    ASIOError getLatencies(long* a,long* b) override {
+        ++latencyCalls;
+        *a=*b=latency;
+        if (notifyDuringQuery) {
+            notifyDuringQuery=false;
+            CHECK(callbacks.asioMessage(kAsioLatenciesChanged,0,nullptr,nullptr));
+        }
+        return ASE_OK;
+    }
     ASIOError getBufferSize(long* a,long* b,long* c,long* d) override {*a=*b=*c=64;*d=0;return ASE_OK;}
     ASIOError canSampleRate(double r) override {return r==rate ? ASE_OK : ASE_NoClock;}
     ASIOError getSampleRate(double* r) override {*r=rate; return ASE_OK;}
@@ -85,6 +97,15 @@ struct StreamOutputTests {
         q.EndRead();
     }
     static void Detach(RSAsioAudioClient& out) { out.m_StreamOutput.reset(); }
+    static void CheckCaptureDelay(RSAsioAudioClient& in,double frames) {
+        CHECK(std::abs(double(in.m_captureTicks)-frames*in.m_ticksPerFrame)<=1.);
+    }
+    static void CaptureDuringControl(RSAsioAudioClient& in) {
+        // No driver-side wait even when a game-side call holds the control lock.
+        std::lock_guard<std::mutex> hold(in.m_controlMutex);
+        std::thread callback([] { callbacks.bufferSwitch(0,0); });
+        callback.join();
+    }
 };
 static void Run()
 {
@@ -125,8 +146,14 @@ static void Run()
     callbacks.bufferSwitch(-1,0);
     StreamOutputTests::Attach(*out);
     PolyphaseResampler capture, render;
-    capture.Initialize(rate/gameRate,true,0,gameRate);
-    render.Initialize(gameRate/rate,true,0,unsigned(rate));
+    const auto divisor=std::gcd(unsigned(rate),gameRate);
+    capture.Initialize(rate/gameRate,true,gameRate/divisor,gameRate);
+    render.Initialize(gameRate/rate,true,unsigned(rate)/divisor,unsigned(rate));
+    REFERENCE_TIME inDelay=0,outDelay=0;
+    CHECK(in->GetStreamLatency(&inDelay)==S_OK && out->GetStreamLatency(&outDelay)==S_OK);
+    const auto driverDelay=AudioFramesToDuration(64,unsigned(rate));
+    CHECK(inDelay==driverDelay+(rate==gameRate ? 0 : AudioFramesToDuration(capture.Delay(),unsigned(rate))));
+    CHECK(outDelay==driverDelay+(rate==gameRate ? 0 : AudioFramesToDuration(render.Delay(),gameRate)));
     UINT64 position=0;
     for (int i=0;i<2000;++i) {
         if (WaitForSingleObject(events[1],0)==WAIT_OBJECT_0) {
@@ -138,7 +165,26 @@ static void Run()
             CHECK(w->ReleaseBuffer(n,0)==S_OK);
             if (i<75) StreamOutputTests::Verify(*out,n);
         }
+        const auto calls=drv->latencyCalls;
+        if (i==25 || i==29 || i==32 || i==36) {
+            drv->latency=i==25 ? 0 : i==32 ? -1 : 64;
+            drv->notifyDuringQuery=i==36;
+            CHECK(callbacks.asioMessage(kAsioLatenciesChanged,0,nullptr,nullptr));
+        }
         callbacks.bufferSwitch(i%2,0);
+        CHECK(calls==drv->latencyCalls);
+        const bool stale=i==25 || i==29 || i==32 || i==33 || i==36 || i==37;
+        CHECK((h->InputLatency()<0)==stale);
+        if (i==25) {
+            UINT32 count=0;
+            CHECK(in->GetBufferSize(&count)==S_OK && count==n);
+            CHECK(drv->latencyCalls==calls+1 && h->InputLatency()==drv->latency);
+        }
+        if (!stale) {
+            const double offset=position*rate/gameRate-i*64.;
+            const double delay=drv->latency+(rate==gameRate ? 0. : capture.Delay())-offset;
+            StreamOutputTests::CheckCaptureDelay(*in,delay);
+        }
         if (i<75) StreamOutputTests::Verify(*out,0);
         if (i==74) StreamOutputTests::Detach(*out);
         // Each filter needs its entire source window before the DC check.
@@ -149,8 +195,20 @@ static void Run()
             }
         }
         CHECK(WaitForSingleObject(events[0],0)==WAIT_OBJECT_0);
-        DWORD flags; UINT32 frames; UINT64 pos,t;
-        CHECK(r->GetBuffer(&p,&frames,&flags,&pos,&t)==S_OK && t && !flags && pos==position);
+        DWORD flags; UINT32 frames,pending; UINT64 pos,t;
+        CHECK(r->GetNextPacketSize(&pending)==S_OK && pending);
+        CHECK(r->GetBuffer(&p,&frames,&flags,&pos,&t)==S_OK && pos==position);
+        CHECK(stale ? (!t && flags==AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) : (t && !flags));
+        if (stale) {
+            CHECK(drv->latencyCalls==calls+(i==33 ? 0u : 1u));
+            CHECK((h->InputLatency()<0)==(i==32 || i==33 || i==36));
+            if (i==33) {
+                drv->latency=64;
+                UINT32 count=0;
+                CHECK(in->GetBufferSize(&count)==S_OK && count==n && h->InputLatency()==64);
+            }
+        }
+        CHECK(frames==pending && r->GetNextPacketSize(&pending)==S_OK && !pending);
         if (i*64>=capture.Taps()) for (unsigned j=0;j<frames*2;++j) CHECK(std::abs(((float*)p)[j]-0.25f)<1e-5f);
         if (i==12) {
             const auto old=p;
@@ -178,14 +236,54 @@ static void Run()
     CHECK(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY);
     CHECK(r->ReleaseBuffer(size)==S_OK);
     CHECK(out->Stop()==S_OK && running==1);
+    CHECK(out->Stop()==S_FALSE && running==1);
     CHECK(in->Stop()==S_OK && !running);
     CHECK(in->Reset()==S_OK && out->Reset()==S_OK);
+    if (rate==gameRate) {
+        CHECK(out->Start()==S_OK);
+        StreamOutputTests::Attach(*out);
+        CHECK(out->GetAsioDevice().SetMasterVolumeLevelScalar(.5f));
+        CHECK(w->GetBuffer(n,&p)==S_OK);
+        for (unsigned j=0;j<n;++j) {
+            ((float*)p)[2*j]=1.f;
+            ((float*)p)[2*j+1]=-.5f;
+        }
+        CHECK(w->ReleaseBuffer(n,0)==S_OK);
+        StreamOutputTests::Verify(*out,n);
+        CHECK(out->GetAsioDevice().SetMasterVolumeLevelScalar(1.f));
+        callbacks.bufferSwitch(0,0);
+        CHECK(drv->left[0][0]==.5f && drv->right[0][0]==-8192);
+        StreamOutputTests::Detach(*out);
+        CHECK(out->Stop()==S_OK);
+    }
     CHECK(in->Start()==S_OK);
     callbacks.bufferSwitch(1,0);
     UINT64 resetPos=1;
     CHECK(r->GetBuffer(&p,&size,&flags,&resetPos,nullptr)==S_OK && resetPos==0);
     CHECK(r->ReleaseBuffer(size)==S_OK);
+    StreamOutputTests::CaptureDuringControl(*in);
+    UINT32 pending=0;
+    CHECK(r->GetNextPacketSize(&pending)==S_OK && pending);
+    callbacks.bufferSwitch(1,0);
+    CHECK(r->GetBuffer(&p,&size,&flags,&resetPos,nullptr)==S_OK);
+    CHECK((flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) && resetPos==UINT64(std::ceil(128*gameRate/rate)));
+    // The driver must never reclaim a packet on loan, including a replay.
+    const auto saved=p;
+    const auto bytes=size*2*sizeof(float);
+    std::vector<BYTE> copy(p,p+bytes);
+    for (auto& block:drv->in) std::fill_n(block,64,-0.5f);
+    for(unsigned j=0;j<4;++j) callbacks.bufferSwitch(j%2,0);
+    CHECK(!std::memcmp(copy.data(),saved,bytes));
+    CHECK(r->ReleaseBuffer(0)==S_OK);
+    callbacks.bufferSwitch(0,0);
+    CHECK(r->GetBuffer(&p,&size,&flags,&resetPos,nullptr)==S_OK && p==saved);
+    CHECK(!std::memcmp(copy.data(),p,bytes));
+    CHECK(r->ReleaseBuffer(size)==S_OK);
+    CHECK(r->GetBuffer(&p,&size,&flags,&resetPos,nullptr)==S_OK);
+    CHECK((flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) && resetPos==UINT64(std::ceil(448*gameRate/rate)));
+    CHECK(r->ReleaseBuffer(size)==S_OK);
     callbacks.sampleRateDidChange(rate+1);
+    CHECK(r->GetNextPacketSize(&size)==AUDCLNT_E_DEVICE_INVALIDATED);
     CHECK(r->GetBuffer(&p,&size,&flags,nullptr,nullptr)==AUDCLNT_E_DEVICE_INVALIDATED);
     CHECK(in->Stop()==S_OK);
     CHECK(out->Release()>0 && in->Release()>0);

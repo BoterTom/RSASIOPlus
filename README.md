@@ -101,7 +101,7 @@ Play a note and check the OBS meter. Listen through your ASIO interface and leav
 
 1. In `RS_ASIO.ini`, set `Enable=1` and `Device=CABLE Input` under `[Stream.Output]` for [VB-CABLE](https://vb-audio.com/Cable/). Restart Rocksmith.
 2. Join a voice channel in the Discord desktop app on Windows. Keep your usual microphone selected.
-3. Click **Share Your Screen**, select the **Rocksmith 2014** game window, enable sound and click **Go Live**.
+3. Click **Share Your Screen**, select the **Rocksmith 2014** game window or share the entire screen, enable sound and click **Go Live**.
 
 [Streaming guide](docs/streaming/README.md) · [Buffer settings and diagnostics](RS_ASIO/RS_ASIO_STREAM_OUTPUT.md)
 

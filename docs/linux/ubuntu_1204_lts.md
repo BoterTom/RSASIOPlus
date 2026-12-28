@@ -1,5 +1,7 @@
 # Ubuntu 12.04 - Steam Proton setup
 
+> **Archived community guide for the original RS ASIO.** These instructions predate RSASIO+ and have not been verified with its Windows streaming output. For RSASIO+ on Windows, use the [current installation guide](../../README.md#quick-start).
+
 
 ### Configuring Steam
 

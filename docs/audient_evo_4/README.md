@@ -40,7 +40,7 @@ There isn't actually any panel but you should see an `e` logo in your taskbar. R
 
 ### Setup RS_ASIO
 
-Follow the instructions from the [configuration guide](https://github.com/mdias/rs_asio#basic-configuration-guide) to set the desired outputs and inputs to `Audient USB Audio ASIO Driver`.
+Follow the instructions from the [configuration guide](../../UPSTREAM.md#basic-configuration-guide) to set the desired outputs and inputs to `Audient USB Audio ASIO Driver`.
 
 In the EVO 4 the arrangement of input is a little different. So don't get confused from the configuration file. The Channel=0 is actually Channel=1 in the EVO 4. I'll be sharing my files below too. You can see that I have commented out Asio Input 1 by using a semi colon. Because if you don't then Rocksmith will call for both inputs and your interface won't be detected as the Rocksmith cable.
 

@@ -1,58 +1,43 @@
-![RSASIO+ for Rocksmith 2014 Remastered. ASIO monitoring and Windows streaming.](docs/rsasio-plus.svg)
+![RSASIO+ for Rocksmith 2014 Remastered](docs/rsasio-plus.svg)
 
 <p align="center">
-  <a href="https://github.com/BoterTom/RSASIOPlus/releases/download/v1.31/RSASIO-Plus-1.31-x86.zip"><strong>Download v1.31 for Windows (x86)</strong></a>
-  &nbsp; &middot; &nbsp; <a href="#quick-start">Quick start</a>
-  &nbsp; &middot; &nbsp; <a href="#comparison-with-rs-asio">Compare editions</a>
-  &nbsp; &middot; &nbsp; <a href="#measurements">Measurements</a>
-  &nbsp; &middot; &nbsp; <a href="CHANGELOG.md">Changelog</a>
+  <a href="https://github.com/BoterTom/RSASIOPlus/releases/download/v1.31/RSASIO-Plus-1.31-x86.zip"><img src="https://img.shields.io/badge/Download%20v1.31-Windows%20x86-55E5CA?style=for-the-badge&amp;labelColor=112B36" alt="Download RSASIO+ 1.31 for Windows (x86 ZIP)"></a>
 </p>
 
-# RSASIO+
+<p align="center">
+  <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
+  <a href="#streaming">Streaming</a> &nbsp;·&nbsp;
+  <a href="#performance">Performance</a> &nbsp;·&nbsp;
+  <a href="#troubleshooting">Troubleshooting</a> &nbsp;·&nbsp;
+  <a href="https://github.com/BoterTom/RSASIOPlus/releases/tag/v1.31">Release notes</a>
+</p>
 
-**Hear your guitar through your ASIO interface while OBS records the same game mix.** RSASIO+ adds a second route for the stereo output of **Rocksmith 2014 Edition - Remastered**. Send it to USB headphones, a Windows playback device or a virtual audio cable. Your ASIO output stays active.
+# RSASIO+ for Rocksmith 2014 Remastered
 
-This is an independent fork of [Micael Dias's RS ASIO](https://github.com/mdias/rs_asio). It keeps the original driver and channel settings. The extra Windows output is optional and starts disabled.
+**Low-latency guitar and bass audio for Rocksmith on Windows.** RSASIO+ (RS ASIO Plus) builds on [Micael Dias’s RS ASIO](https://github.com/mdias/rs_asio) with higher-quality sample rate conversion, faster audio processing and fixes for playback and capture. It works with your existing ASIO driver and channel settings.
 
-| You want to... | Listen through | Set in `[Stream.Output]` |
-| --- | --- | --- |
-| Play through your interface | Interface headphones or speakers | `Enable=0` |
-| Listen on separate USB headphones | Windows playback device | `Enable=1` and `Device=default` if those headphones are the default |
-| Record with OBS or share in Discord | Interface headphones | `Enable=1` and `Device=` set to the playback side of a virtual cable |
-
-**New in [1.31](CHANGELOG.md)** · Adaptive Windows streaming can hold less queued audio on stable devices, recover smoothly from short packets and process stereo FIR blocks in 29.8% less time than 1.2. Your existing 1.2 settings still work.
+| What RSASIO+ adds | What it does |
+| --- | --- |
+| **Audio quality** | FIR filters suppress aliasing when the game and interface run at different sample rates. Matching rates bypass resampling. |
+| **Performance** | AVX2 and SSE2 speed up filtering and sample conversion. [See the benchmarks](#performance). |
+| **Stability and bug fixes** | Fixes stale capture timestamps, missed resync requests and startup stalls. The ASIO callback can deliver new input while the game reads the previous block. |
+| **Optional Windows audio** | Keep monitoring through ASIO while a stereo copy goes to [USB headphones](#usb-headphones), [OBS Studio](#obs-studio) or a [Discord screen share](#discord). |
 
 ## Quick start
 
-**Upgrading from RSASIO+ 1.2?** Close the game, back up your files and replace both DLLs together. Keep your existing `RS_ASIO.ini`.
+### 1. Install the files
 
-**Switching from the original RS ASIO?** Close the game, back up your current files and replace both DLLs from the [release ZIP](https://github.com/BoterTom/RSASIOPlus/releases/tag/v1.31). Keep your working driver and channel settings. Copy the [stream section](RS_ASIO/RS_ASIO_STREAM_OUTPUT.ini.example) into your INI once, then jump to [Choose your output](#3-choose-your-output).
+Use the Steam edition of Rocksmith 2014 Remastered on Windows. The game needs a **32-bit ASIO driver** even on 64-bit Windows. Start with your interface at **48 kHz**.
 
-### 1. Install the three files
+1. Close Rocksmith. In Steam, right-click the game and select **Manage → Browse local files**.
+2. Back up any existing files with the same names. Extract `avrt.dll`, `RS_ASIO.dll` and `RS_ASIO.ini` from the [Windows ZIP](https://github.com/BoterTom/RSASIOPlus/releases/download/v1.31/RSASIO-Plus-1.31-x86.zip) beside `Rocksmith2014.exe`.
+3. In `Rocksmith.ini`, check that the existing `[Audio]` section has `ExclusiveMode=1` and `Win32UltraLowLatencyMode=1`.
 
-1. Use the Steam edition of Rocksmith 2014 Remastered on Windows. Install the **32-bit ASIO driver** for your interface, even on 64-bit Windows. Start at 48 kHz if your interface supports it.
-2. In Steam, right-click the game and choose **Manage > Browse local files**. Close the game and back up any existing files with the names listed below.
-3. Download **[RSASIO-Plus-1.31-x86.zip](https://github.com/BoterTom/RSASIOPlus/releases/download/v1.31/RSASIO-Plus-1.31-x86.zip)** from the release assets. Extract the three files directly beside `Rocksmith2014.exe`.
+### 2. Connect your guitar or bass
 
-| File | Purpose |
-| --- | --- |
-| `avrt.dll` | Loads RS ASIO when the game starts |
-| `RS_ASIO.dll` | Handles ASIO routing and the optional Windows output |
-| `RS_ASIO.ini` | Stores driver names, channels, buffering and logging settings |
+Launch the game once, then close it. The first launch can be silent. Open `RS_ASIO-log.txt` and copy the exact driver name listed under `AsioHelpers::FindDrivers`.
 
-### 2. Connect your instrument
-
-Open **Rocksmith.ini** and check these entries under the existing `[Audio]` section.
-
-```ini
-[Audio]
-ExclusiveMode=1
-Win32UltraLowLatencyMode=1
-```
-
-Launch the game once and close it. The first launch discovers drivers. Audio may be silent until you select one. Open **RS_ASIO-log.txt** and find `AsioHelpers::FindDrivers`. Copy the driver name that appears below it, without the timestamp or `[INFO]` prefix.
-
-In **RS_ASIO.ini**, edit the existing sections. Replace both example names with the exact name from your log. This example uses the first instrument input and the first stereo output pair on one interface.
+In **`RS_ASIO.ini`**, edit the existing sections below. Replace both occurrences of `Your ASIO Driver` with the name from the log.
 
 ```ini
 [Asio.Output]
@@ -64,11 +49,22 @@ Driver=Your ASIO Driver
 Channel=0
 ```
 
-Channels start at zero. For the second physical input, use `Channel=1`. Leave the other `Driver=` fields empty unless you need a second player or a vocal microphone. Start the game, select **Real Tone Cable** for the instrument and check that you can hear and tune it.
+`Channel=0` selects the first physical input. Use `Channel=1` for the second. `BaseChannel=0` selects the first stereo output pair. Leave unused driver lines blank.
 
-### 3. Choose your output
+### 3. Check the signal
 
-For interface monitoring alone, you're done. For USB headphones or recording, edit the existing block in **RS_ASIO.ini** and restart the game.
+Restart Rocksmith, select **Real Tone Cable** for the instrument and open the tuner. If the tuner responds and you hear the guitar through your interface, ASIO is ready. For interface monitoring alone, you're done.
+
+[Interface compatibility](UPSTREAM.md#audio-interfaces-reported-to-work-well) · [Device guides](docs/README.md) · [Full INI template](dist/RS_ASIO.ini)
+
+## Streaming
+
+Keep the ASIO output driver configured. In `RS_ASIO.ini`, set `Enable=1` under **`[Stream.Output]`** and leave `EnableWasapiOutputs=0` under `[Config]`. Restart the game after editing.
+
+<details>
+<summary><strong>Show the full [Stream.Output] configuration</strong></summary>
+
+Keep your working input and output settings. Add this section once if it is missing. If it already exists, edit the existing lines.
 
 ```ini
 [Stream.Output]
@@ -84,85 +80,71 @@ Statistics=1
 AutoReconnect=1
 ```
 
-- **Headphones:** use `default` or a unique part of the Windows playback device name. Exact names take priority over partial matches. An endpoint ID also works.
-- **OBS or Discord:** set `Device` to the cable's playback endpoint, for example `CABLE output`. In OBS add an **Audio Input Capture** source and choose the recording endpoint, for example `CABLE Output`. In Discord choose that recording endpoint as the input or stream the game. A virtual cable must already be installed for this route. Virtual cable or default headphones will be picked up by discord screenshare.
-- **Check the result:** look for `WASAPI output started` in the log. If you hear an echo, turn off duplicate monitoring in your recording software. For timing-sensitive playing, listen directly through the ASIO interface.
+</details>
 
-> [!IMPORTANT]
-> Keep the ASIO output driver configured. The Windows stream receives a copy of the game mix before conversion to the ASIO device format. Leave `EnableWasapiOutputs=0` for this setup. Put INI comments on separate lines.
+### USB headphones
 
-## Comparison with RS ASIO
+Choose your headphones as the default Windows playback device and use `Device=default`. To leave your Windows default unchanged, set `Device=` to the headphones' exact playback name. The ASIO output stays active.
 
-The baseline is [mdias/rs_asio at 3538497](https://github.com/mdias/rs_asio/commit/3538497e6c193ebabdb31bee17766dd6e371e02a). Both editions support ASIO input and output, driver/host/custom block sizes and optional 44.1 kHz operation.
+### OBS Studio
 
-| Capability | Original RS ASIO | RSASIO+ 1.31 |
-| --- | --- | --- |
-| Monitor through ASIO while recording | [External routing or hardware loopback](https://github.com/mdias/rs_asio/blob/3538497e6c193ebabdb31bee17766dd6e371e02a/docs/streaming/README.md) | Built-in copy to one Windows playback endpoint |
-| Separate USB headphones | Select Windows output or route externally | Keep ASIO active and choose the headphones by name |
-| Buffer control for the extra output | No built-in Windows mirror | Automatic sizing, manual ceiling or fixed target |
-| Independent device clocks | Handled by the external routing setup | Queue feedback, optional hardware clock estimates and a variable-length Kaiser resampler |
-| Windows stream recovery | Depends on external routing | Follows the default device and retries after 250 ms to 4 s |
-| Diagnostics | Driver enumeration and setup logs | Driver list, optional debug trace and session statistics |
+For a game-only track, use a virtual cable such as [VB-CABLE](https://vb-audio.com/Cable/). Send the game into the cable's **playback** side and record from its **recording** side.
 
-### Other changes in this fork
-
-- **Audio callback:** the game queues completed blocks in a bounded stereo ring buffer as soon as it releases them. A separate worker handles Windows playback. Batch reads reduce synchronization work in the render loop.
-- **Audio integrity:** missing playback blocks produce silence instead of replaying stale audio. Integer PCM gain retains fractional percentages, and widening conversions clear unused low bits.
-- **Stability:** corrected COM device releases and virtual memory cleanup. The ASIO callback can publish new input while the game reads its previous capture packet.
-- **Control:** disable logging or enable detailed diagnostics independently. The normal log still lists installed ASIO drivers. [See the full configuration](dist/RS_ASIO.ini).
-
-## Measurements
-
-**Windows buffering.** With a 10 ms engine period and enough capacity, the adaptive fill target can now fall from 15 to 13.75 to **12.5 ms** after stable playback. The source reserve is separate. It already accounts for the filter's 40 frames of lookahead at 48 kHz.
-
-**Filter delay.** The fixed 96 → 48 kHz filter now adds **0.625 ms**, down from 0.667 ms in 1.2. ASIO at matching rates bypasses the filter.
-
-### Processing time per block
-
-| Path · game / driver format | Frames | 1.2 | 1.31 | Time saved |
-| --- | ---: | ---: | ---: | ---: |
-| Windows · dynamic FIR | 480 | 31.149 µs | 21.877 µs | 29.8% |
-| Windows · direct | 480 | 0.288 µs | 0.286 µs | 0.7% |
-| ASIO 48 kHz · Float32 / Float32 | 64 | 0.5635 µs | 0.5335 µs | 5.3% |
-| ASIO 44.1 kHz · Float32 / Float32 | 64 | 9.5848 µs | 5.5746 µs | 41.8% |
-| ASIO 96 kHz · Float32 / Float32 | 64 | 5.9872 µs | 2.9078 µs | 51.4% |
-
-One optimized x86 run per version with a simulated 48 kHz game. The Windows rows cover the renderer alone. ASIO rows cover the driver callback with streaming off. Small differences can reflect scheduling noise. Measuring end-to-end latency requires a hardware loopback.
-
-[All 16 measurements, test conditions and recovery results](CHANGELOG.md#performance-measurements)
-
-## Tuning and troubleshooting
-
-| Symptom | What to check |
+| In | Select |
 | --- | --- |
-| No driver appears | Set `EnableLogging=1`, check that the driver includes 32-bit support and consult the [interface list](UPSTREAM.md#audio-interfaces-reported-to-work-well). |
-| Game audio works but the stream is silent | Check `[Asio.Output]`, `Enable=1` under `[Stream.Output]`, and the Windows device name. Try a different endpoint if ASIO holds the same device exclusively. |
-| Only the Windows stream crackles | Try `AdaptiveLatency=0` and `BufferMilliseconds=18` as a fixed starting point. Increase gradually if the log still reports underruns. |
-| The ASIO output also crackles | Raise the block size one step in the ASIO driver panel. Keep `BufferSizeMode=driver` while testing. |
-| Unsure which build loaded | The startup log shows `RSASIO+ 1.31`. The upstream compatibility version is `0.7.5`. |
+| RSASIO+ → `[Stream.Output]` | `Device=CABLE Input` |
+| OBS → Sources → **Audio Input Capture** | **CABLE Output** |
+
+Play a note and check the OBS meter. Listen through your ASIO interface and leave OBS monitoring off for this source to avoid an echo.
+
+### Discord
+
+1. In `RS_ASIO.ini`, set `Enable=1` and `Device=CABLE Input` under `[Stream.Output]` for [VB-CABLE](https://vb-audio.com/Cable/). Restart Rocksmith.
+2. Join a voice channel in the Discord desktop app on Windows. Keep your usual microphone selected.
+3. Click **Share Your Screen**, select the **Rocksmith 2014** game window, enable sound and click **Go Live**.
+
+[Streaming guide](docs/streaming/README.md) · [Buffer settings and diagnostics](RS_ASIO/RS_ASIO_STREAM_OUTPUT.md)
+
+## Performance
+
+With a stable 10 ms Windows audio period and enough device capacity, 1.31 can lower the playback fill target from **15 to 12.5 ms**. The source reserve is separate. At matching sample rates, ASIO bypasses resampling.
 
 <details>
-<summary><strong>How automatic buffering responds to interruptions</strong></summary>
+<summary><strong>See the 1.2 vs 1.31 benchmarks</strong></summary>
 
-With `BufferMilliseconds=0`, the target depends on the Windows period, ASIO block size, sample rate and filter lookahead. Each session starts with a fresh calculation.
+| Processing time per block | 1.2 | 1.31 | Time saved |
+| --- | ---: | ---: | ---: |
+| Windows stereo FIR · 480 frames | 31.149 µs | 21.877 µs | 29.8% |
+| ASIO Float32 · 48 kHz · 64 frames | 0.5635 µs | 0.5335 µs | 5.3% |
+| ASIO Float32 · 44.1 kHz · 64 frames | 9.5848 µs | 5.5746 µs | 41.8% |
+| ASIO Float32 · 96 kHz · 64 frames | 5.9872 µs | 2.9078 µs | 51.4% |
 
-Adaptive mode starts with up to 1.5 Windows periods in the endpoint. After the first 45 seconds and at least 15 quiet seconds, it can step down to 1.25 periods when the device supports it. Late wakeups can raise the target again.
+One optimized x86 run per version with a simulated 48 kHz game. The Windows test times the renderer. The ASIO test times the driver callback with streaming off. Small differences can reflect scheduling noise. Measuring the delay from guitar input to headphones requires a hardware loopback.
 
-The source reserve follows its own schedule. During startup it can decrease after three stable seconds. After a playback gap, it waits 12 stable seconds and then steps down every five seconds. A short packet can preserve playback when Windows already has enough audio queued.
-
-For one diagnostic session, set `EnableLogging=1` and `EnableDebug=1` under `[Config]`, plus `Statistics=1` under `[Stream.Output]`. Close the game to see the final queue depths, clock correction, underruns, short packets and dropped frames. [Detailed stream settings](RS_ASIO/RS_ASIO_STREAM_OUTPUT.md)
+[All 16 measurements and test conditions](CHANGELOG.md#performance-measurements)
 
 </details>
 
-<details>
-<summary><strong>How to uninstall</strong></summary>
+## Troubleshooting
 
-Close Rocksmith. Remove the three files installed from the ZIP and restore the copies you backed up. Restore your previous Rocksmith.ini values if you changed them.
+| Symptom | First check |
+| --- | --- |
+| Driver missing from the log | Set `EnableLogging=1`, then confirm that the driver package includes 32-bit ASIO support. |
+| The tuner gets no signal | Check `[Asio.Input.0]`, the physical input number and the **Real Tone Cable** setting. |
+| ASIO works but the extra output is silent | Look for `WASAPI output started` in the log. Try the exact Windows playback device name. |
+| Only the Windows stream crackles | Try `AdaptiveLatency=0` and `BufferMilliseconds=18` as a fixed starting point. |
+| The interface also crackles | Raise the ASIO buffer one step in the driver's control panel. |
+| Low notes stop registering | Check the log for `WARNING: ASIO input buffer size` and try the smaller block size it suggests. |
+
+<details>
+<summary><strong>Collect a diagnostic log or uninstall</strong></summary>
+
+For one session, set `EnableLogging=1` and `EnableDebug=1` in `[Config]` and `Statistics=1` in `[Stream.Output]`. Close Rocksmith normally to write the summary. Restore `EnableDebug=0` for regular play.
+
+To uninstall, close Rocksmith, remove the three installed files from the game folder and restore any backups and previous `Rocksmith.ini` settings.
 
 </details>
 
-## Source and credits
+---
 
-[Build and test](BUILD_AND_INSTALL_STREAM_OUTPUT.md) &middot; [Release notes](CHANGELOG.md) &middot; [Original documentation](UPSTREAM.md) &middot; [MIT license](LICENSE)
-
-Thanks to **Micael Dias** and the [RS ASIO contributors](https://github.com/mdias/rs_asio/graphs/contributors) for the original project. RSASIO+ is maintained independently.
+[Source code](https://github.com/BoterTom/RSASIOPlus) · [Build and test](BUILD_AND_INSTALL_STREAM_OUTPUT.md) · [Changelog](CHANGELOG.md) · [Original contributors](https://github.com/mdias/rs_asio/graphs/contributors) · [MIT license](LICENSE)

@@ -118,6 +118,7 @@ static void Run()
     auto open=[&](bool output) {
         RSAsioDevice::Config cfg{};
         cfg.isOutput=output;cfg.numAsioChannels=output?2:1;
+        if (!output) cfg.inputVolumeWrites=&StreamVolumeHint::writes[0];
         auto* device=new RSAsioDevice(*h,L"test",cfg);
         auto* client=new RSAsioAudioClient(*device);
         device->Release();
@@ -131,6 +132,15 @@ static void Run()
     };
     auto* out=open(true);
     auto* in=open(false);
+    StreamVolumeHint hint;
+    hint.Begin();
+    IAudioEndpointVolume* volume=nullptr;
+    CHECK(in->GetAsioDevice().Activate(__uuidof(IAudioEndpointVolume),CLSCTX_ALL,nullptr,
+        reinterpret_cast<void**>(&volume))==S_OK);
+    CHECK(volume->SetMasterVolumeLevelScalar(-1.f,nullptr)==E_INVALIDARG);
+    CHECK(volume->SetMasterVolumeLevelScalar(1.f,nullptr)==S_OK && !hint.Ready());
+    CHECK(volume->SetMasterVolumeLevelScalar(1.f,nullptr)==S_OK && hint.Ready());
+    volume->Release();
     IAudioRenderClient* w=nullptr;
     IAudioCaptureClient* r=nullptr;
     CHECK(out->GetService(IID_PPV_ARGS(&w))==S_OK);

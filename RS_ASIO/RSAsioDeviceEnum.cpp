@@ -2,6 +2,8 @@
 #include "AudioStrings.h"
 #include "ScopedInterface.h"
 #include "RSAsioDeviceEnum.h"
+#include "Configurator.h"
+#include "StreamVolumeHint.h"
 #include "RSAsioDevice.h"
 #include "AsioHelpers.h"
 #include "AsioSharedHost.h"
@@ -83,6 +85,8 @@ void RSAsioDeviceEnum::UpdateAvailableDevices()
 		}
 	}
 
+	const auto& stream = GetStreamOutputConfig();
+	static_assert(std::tuple_size_v<decltype(m_Config.inputs)> == StreamVolumeHint::writes.size());
 	int inputIdx = 0;
 	for (const RSAsioInputConfig& inputCfg : m_Config.inputs)
 	{
@@ -105,6 +109,8 @@ void RSAsioDeviceEnum::UpdateAvailableDevices()
 				config.enableSoftwareEndpointVolmeControl = inputCfg.enableSoftwareEndpointVolumeControl;
 				config.enableSoftwareMasterVolumeControl = inputCfg.enableSoftwareMasterVolumeControl;
 				config.isMicrophone = inputCfg.microphone;
+				if (stream.enabled && stream.windowsAudio && stream.adaptiveLatency)
+					config.inputVolumeWrites = &StreamVolumeHint::writes[inputIdx];
 				config.enableRefCountHack = inputCfg.enableRefCountHack;
 
 				host->RequestChannels(false,config.baseAsioChannelNumber,1);

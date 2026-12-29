@@ -1,7 +1,7 @@
 ![RSASIO+ for Rocksmith 2014 Remastered](docs/rsasio-plus.svg)
 
 <p align="center">
-  <a href="https://github.com/BoterTom/RSASIOPlus/releases/download/v1.31/RSASIO-Plus-1.31-x86.zip"><img src="https://img.shields.io/badge/Download%20v1.31-Windows%20x86-55E5CA?style=for-the-badge&amp;labelColor=112B36" alt="Download RSASIO+ 1.31 for Windows (x86 ZIP)"></a>
+  <a href="https://github.com/BoterTom/RSASIOPlus/releases/download/v1.33/RSASIO-Plus-1.33-x86.zip"><img src="https://img.shields.io/badge/Download%20v1.33-Windows%20x86-55E5CA?style=for-the-badge&amp;labelColor=112B36" alt="Download RSASIO+ 1.33 for Windows (x86 ZIP)"></a>
 </p>
 
 <p align="center">
@@ -9,7 +9,7 @@
   <a href="#streaming">Streaming</a> &nbsp;·&nbsp;
   <a href="#performance">Performance</a> &nbsp;·&nbsp;
   <a href="#troubleshooting">Troubleshooting</a> &nbsp;·&nbsp;
-  <a href="https://github.com/BoterTom/RSASIOPlus/releases/tag/v1.31">Release notes</a>
+  <a href="https://github.com/BoterTom/RSASIOPlus/releases/tag/v1.33">Release notes</a>
 </p>
 
 # RSASIO+ for Rocksmith 2014 Remastered
@@ -30,7 +30,7 @@
 Use the Steam edition of Rocksmith 2014 Remastered on Windows. The game needs a **32-bit ASIO driver** even on 64-bit Windows. Start with your interface at **48 kHz**.
 
 1. Close Rocksmith. In Steam, right-click the game and select **Manage → Browse local files**.
-2. Back up any existing files with the same names. Extract `avrt.dll`, `RS_ASIO.dll` and `RS_ASIO.ini` from the [Windows ZIP](https://github.com/BoterTom/RSASIOPlus/releases/download/v1.31/RSASIO-Plus-1.31-x86.zip) beside `Rocksmith2014.exe`.
+2. Back up any existing files with the same names. Extract `avrt.dll`, `RS_ASIO.dll` and `RS_ASIO.ini` from the [Windows ZIP](https://github.com/BoterTom/RSASIOPlus/releases/download/v1.33/RSASIO-Plus-1.33-x86.zip) beside `Rocksmith2014.exe`.
 3. In `Rocksmith.ini`, check that the existing `[Audio]` section has `ExclusiveMode=1` and `Win32UltraLowLatencyMode=1`.
 
 ### 2. Connect your guitar or bass
@@ -107,7 +107,7 @@ Play a note and check the OBS meter. Listen through your ASIO interface and leav
 
 ## Performance
 
-With a stable 10 ms Windows audio period and enough device capacity, 1.31 can lower the playback fill target from **15 to 12.5 ms**. The source reserve is separate. At matching sample rates, ASIO bypasses resampling.
+With a 10 ms Windows audio period, adaptive streaming in 1.33 can lower the playback fill target from **15 to 11 ms** when timing stays stable and device capacity allows it. The source reserve is separate. At matching sample rates, ASIO bypasses resampling.
 
 <details>
 <summary><strong>See the 1.2 vs 1.31 benchmarks</strong></summary>

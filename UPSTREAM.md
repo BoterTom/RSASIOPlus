@@ -1,6 +1,6 @@
 # RSASIO+ compatibility guide
 
-Use this reference to check whether your ASIO driver can work with **Rocksmith 2014 Edition – Remastered** and to find settings reported by other players. The setup advice covers **RSASIO+ 1.31**. The [device list](#audio-interfaces-reported-to-work-well) comes from the original [RS ASIO project](https://github.com/mdias/rs_asio).
+Use this reference to check whether your ASIO driver can work with **Rocksmith 2014 Edition – Remastered** and to find settings reported by other players. The setup advice covers **RSASIO+ 1.33**. The [device list](#audio-interfaces-reported-to-work-well) comes from the original [RS ASIO project](https://github.com/mdias/rs_asio).
 
 [Quick start](README.md#quick-start) · [Interface list](#audio-interfaces-reported-to-work-well) · [Sample rates](#native-441-khz-sample-rate) · [Streaming](docs/streaming/README.md) · [Known issues](#known-issues)
 
@@ -54,7 +54,7 @@ The [WineASIO discussion](https://github.com/mdias/rs_asio/issues/99) and [archi
 
 ## Audio interfaces reported to work well
 
-The 182 entries below preserve the [upstream interface reports](https://github.com/mdias/rs_asio/blob/3538497e6c193ebabdb31bee17766dd6e371e02a/README.md#audio-interfaces-reported-to-work-well), including virtual drivers. The links describe specific setups and may refer to older software. A listing does not establish that a particular driver version, buffer size or Windows streaming setup has been tested with RSASIO+ 1.31.
+The 182 entries below preserve the [upstream interface reports](https://github.com/mdias/rs_asio/blob/3538497e6c193ebabdb31bee17766dd6e371e02a/README.md#audio-interfaces-reported-to-work-well), including virtual drivers. The links describe specific setups and may refer to older software. A listing does not establish that a particular driver version, buffer size or Windows streaming setup has been tested with RSASIO+ 1.33.
 
 Expand the group for your manufacturer. Use the linked notes to identify channels and driver quirks, then apply the relevant settings to your current INI.
 

@@ -135,9 +135,9 @@ struct StreamOutputTests
         s.m_sessionStart=GetTickCount();
         s.m_queue.Configure(48000,128,128,0,41,s.m_ring.GetCapacityFrames(),true,GetTickCount());
         CHECK(s.m_taps==81 && s.m_queue.floor==111);
-        CHECK(StreamQueue::FillTarget(960,480,true)==720);
-        CHECK(StreamQueue::FillTarget(480,480,true)==480);
-        CHECK(StreamQueue::FillTarget(960,480,false)==960);
+        CHECK(StreamFill::FillTarget(960,480,true)==720);
+        CHECK(StreamFill::FillTarget(480,480,true)==480);
+        CHECK(StreamFill::FillTarget(960,480,false)==960);
         float data[512], out[512];
         auto render = [&](unsigned n) {
             s.RenderFrames(reinterpret_cast<BYTE*>(out),n,&format);
@@ -165,7 +165,8 @@ struct StreamOutputTests
         CHECK(s.m_blockGap && !s.m_newGap);
         if (s.m_stats) {
             CHECK(s.m_stats->startup.gaps==2 && s.m_stats->startup.blocks==1);
-            s.m_sessionStart = GetTickCount()-46000;
+            s.m_queue.InputReady(s.m_sessionStart);
+            s.m_queue.Adjust(s.m_sessionStart+5000,false);
             render(16);
             s.UpdateResampleStep(16,0,GetTickCount());
             CHECK(s.m_stats->play.blocks==1 && s.m_stats->play.missing==16);
@@ -196,6 +197,35 @@ struct StreamOutputTests
         CHECK(s.m_ring.GetAvailableFrames()+s.HeldFrames()>=64);
         ShortPacket(s,format);
         RecoverWithoutSurplus(s,format);
+        // A volume hint only arms the countdown. It must also work without diagnostics.
+        s.m_sessionStart = 1000;
+        s.m_queue.Configure(48000,64,480,0,41,4096,true,s.m_sessionStart);
+        s.m_volumeHint.Begin();
+        s.m_ring.Reset();
+        s.ResetResampler();
+        s.m_inGap=s.m_low=false;
+        CHECK(s.m_ring.WriteStereo(data,128,2));
+        if (s.m_stats) *s.m_stats = {};
+        auto tick = [&](DWORD ms) {
+            CHECK(s.m_ring.WriteStereo(data,128,2));
+            render(128);
+            CHECK(!s.m_blockGap);
+            s.UpdateResampleStep(128,0,s.m_sessionStart+ms);
+        };
+        ++StreamVolumeHint::writes[0];
+        ++StreamVolumeHint::writes[1];
+        tick(1000);
+        CHECK(!s.m_queue.volumeHint);
+        ++StreamVolumeHint::writes[0];
+        tick(3100);
+        CHECK(s.m_queue.volumeHint && s.m_queue.startup);
+        tick(8099);
+        CHECK(s.m_queue.startup);
+        tick(8100);
+        CHECK(!s.m_queue.startup);
+        if (s.m_stats) CHECK(s.m_stats->volumeHintMs==3100 && s.m_stats->firstReductionMs==8100);
+        s.m_volumeHint.Begin();
+        CHECK(!s.m_volumeHint.Ready());
     }
 };
 

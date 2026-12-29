@@ -27,6 +27,7 @@ public:
 		bool enableSoftwareEndpointVolmeControl = true;
 		bool enableSoftwareMasterVolumeControl = true;
 		bool isMicrophone = false;
+		std::atomic<uint32_t>* inputVolumeWrites = nullptr;
 		std::optional<bool> enableRefCountHack;
 	};
 

@@ -272,37 +272,54 @@ static void TestDeviceClock()
 
 static void TestEndpointFill()
 {
-    StreamFill fill;
+    StreamQueue q{};
     const uint32_t start = UINT32_MAX - 10000;
-    fill.Configure(1056, 480, 48000, true, start);
+    auto configure = [&](uint32_t capacity, uint32_t period, uint32_t rate, bool adaptive = true) {
+        q.Configure(48000, 64, 480, 0, 41, 4096, adaptive, start);
+        q.fill.Configure(capacity, period, rate, adaptive, start);
+    };
+    configure(1056, 480, 48000);
     auto wake = [&](uint32_t ms, uint32_t padding, double dt = 0.010, bool spare = true,
                     unsigned deferred = 0) {
-        const auto request = fill.target - padding;
-        return fill.Observe(start + ms, padding, request, request - deferred, dt, false, spare);
+        const auto request = q.fill.target - padding;
+        q.ObserveEndpoint(start + ms, padding, request, request - deferred, dt, false, spare);
+        q.Adjust(start + ms, false);
+        return q.fill.target;
     };
-    Check(wake(44990, 240) == 720, "hold 1.5 periods through startup");
-    Check(wake(45000, 240) == 660, "first stable reduction");
-    Check(wake(59000, 180, 0.013) == 660, "late wake inhibits reduction");
-    Check(wake(60000, 180) == 660, "wait for quiet period");
-    Check(wake(74000, 180) == 600 && wake(90000, 120) == 600, "hold 1.25 period floor");
-    Check(wake(90010, 120, 0.010, true, 6) == 600 && wake(90020, 114) == 600,
-        "temporary source deficit does not grow endpoint fill");
-    Check(wake(90030, 120, 0.013) == 600, "ignore isolated wake pressure");
-    Check(wake(90040, 120, 0.013, false) == 600, "no growth without spare audio");
-    Check(wake(90050, 120) == 606 && wake(90060, 120) == 606, "bounded growth and cooldown");
-    Check(wake(90300, 0, 0.020) == 612, "empty endpoint restores headroom gradually");
-    Check(wake(90550, 120, 0.010, true, 2) == 612 && wake(90560, 118) == 612,
-        "suspend growth during a short write and catch-up");
-    Check(wake(90570, 120) == 618, "resume growth after catch-up");
+    Check(wake(14999, 240) == 720 && q.startup && q.reserve == 103, "wait without a volume hint");
+    Check(wake(15000, 240) == 720 && !q.startup && q.reserve == 79, "stable fallback lowers only source reserve");
+    Check(wake(20000, 240) == 660 && wake(25000, 180) == 600, "fallback continues every five seconds");
 
-    fill.Configure(1056, 480, 48000, false, start);
+    configure(1056, 480, 48000);
+    q.InputReady(start + 3200);
+    q.InputReady(start + 8000);
+    Check(wake(8199, 240) == 720 && q.startup, "wait five seconds after volume hint");
+    Check(wake(8200, 240) == 720 && !q.startup && q.reserve == 79, "later volume writes do not delay startup");
+    Check(wake(13200, 240) == 660, "first endpoint reduction");
+    Check(wake(18100, 180, 0.013) == 660, "late wake inhibits reduction");
+    Check(wake(23099, 180) == 660, "wait for quiet period");
+    Check(wake(23100, 180) == 600 && wake(28100, 120) == 540 && wake(90000, 60) == 528, "reach 1.1 period floor");
+    Check(wake(90010, 48, 0.010, true, 6) == 528 && wake(90020, 42) == 528,
+        "temporary source deficit does not grow endpoint fill");
+    Check(wake(90030, 48, 0.013) == 528, "ignore isolated wake pressure");
+    Check(wake(90040, 48, 0.013, false) == 528, "no growth without spare audio");
+    Check(wake(90050, 48) == 534 && wake(90060, 48) == 534, "bounded growth and cooldown");
+    Check(wake(90300, 0, 0.020) == 540, "empty endpoint restores headroom gradually");
+    Check(wake(90550, 60, 0.010, true, 2) == 540 && wake(90560, 58) == 540,
+        "suspend growth during a short write and catch-up");
+    Check(wake(90570, 60) == 546, "resume growth after catch-up");
+
+    configure(1056, 480, 48000, false);
+    q.InputReady(start);
     Check(wake(90000, 576) == 1056, "fixed endpoint unchanged");
-    fill.Configure(1056, 0, 48000, true, start);
+    configure(1056, 0, 48000);
     Check(wake(90000, 576) == 1056, "unknown endpoint period");
-    fill.Configure(512, 480, 48000, true, start);
+    configure(512, 480, 48000);
     Check(wake(90000, 32) == 512, "endpoint capacity below adaptive floor");
-    fill.Configure(1024, 441, 44100, true, start);
-    Check(wake(45000, 221) == 606 && wake(60000, 165) == 552, "round fractional period floor up");
+    configure(1024, 441, 44100);
+    wake(15000, 221);
+    Check(wake(20000, 221) == 606 && wake(25000, 165) == 550 &&
+        wake(30000, 109) == 494 && wake(35000, 53) == 486, "round fractional period floor up");
 }
 
 static void TestQueuePolicy()
@@ -316,24 +333,23 @@ static void TestQueuePolicy()
         const auto initial = q.reserve;
         Check(!q.Excess(period + q.reserve + block, period), "normal callback jitter");
         Check(q.Excess(period + q.reserve + q.margin + 10, period) == q.margin + 10, "late worker recovery");
-        q.Adjust(100, true);
-        Check(q.reserve > initial, "raise after gap");
+        q.InputReady(100);
+        q.Adjust(1100, true);
+        Check(q.reserve == initial + q.step, "startup gap adds one millisecond");
         const auto raised = q.reserve;
-        q.Adjust(500, true);
+        q.Adjust(1500, true);
         Check(q.reserve == raised, "one continuous stall");
-        q.Adjust(3499, false);
-        Check(q.reserve == raised, "hold while loading");
-        q.Adjust(3500, false);
-        Check(q.reserve == initial, "recover during loading");
+        q.Adjust(6499, false);
+        Check(q.reserve == raised && q.startup, "hold for five stable seconds");
         q.Adjust(6500, false);
+        Check(q.reserve == initial && !q.startup, "first reduction ends startup");
+        q.Adjust(11500, false);
         Check(q.reserve == q.floor && q.floor >= 65 + (block + 1)/2, "filter and callback floor");
-        q.Adjust(44000, true);
-        q.Adjust(47000, false);
-        Check(q.reserve == q.floor, "late startup glitch has short hold");
-        q.Adjust(48000, true);
-        q.Adjust(59999, false);
-        Check(q.reserve > q.floor, "longer hold in gameplay");
-        q.Adjust(60000, false);
+        q.Adjust(31500, true);
+        q.InputReady(33000);
+        q.Adjust(36499, false);
+        Check(q.reserve == q.floor + (q.step + 1)/2 && !q.startup, "playback gap adds half a millisecond");
+        q.Adjust(36500, false);
         Check(q.reserve == q.floor, "recover after gameplay gap");
         q.Configure(rate, block, period, rate / 200, 65, 65536, false, 0);
         const auto fixed = q.reserve;
@@ -349,7 +365,9 @@ static void TestQueuePolicy()
             q.Adjust(start + 300*i+50, false);
         }
         Check(q.reserve == q.ceiling, "automatic cap");
-        for (unsigned i=1;i<=15;++i) q.Adjust(start + 9000 + i*3000, false);
+        q.Adjust(start + 23000, false);
+        Check(q.startup, "a gap resets the fallback window");
+        for (unsigned i=0;i<=26;++i) q.Adjust(start + 24000 + i*5000, false);
         Check(q.reserve == q.floor && !q.startup, "recover across clock wrap");
         q.Configure(rate, block, period, 0, 65, 65536, false, 0);
         const auto autoFixed = q.reserve;
@@ -375,7 +393,7 @@ int main()
 {
     StreamQueue q{};
     q.Configure(48000,64,144,0,65,4096,true,0);
-    q.Adjust(45000,false);
+    q.Adjust(15000,false);
     auto before=q.reserve;
     q.Adjust(50000,false,false,true);
     q.Adjust(50100,false,false,true);

@@ -1,5 +1,12 @@
 # Changelog
 
+## RSASIO+ 1.33
+
+- **Earlier buffer adjustments.** When Rocksmith sets an ASIO input's volume a second time, RSASIO+ can reduce buffering after five seconds of stable playback. Without that signal, it waits for 15 stable seconds.
+- **Lower buffering on supported devices.** The Windows playback target can drop to 1.1 audio periods. At that target, RSASIO+ can still defer a few frames to the next write when the game delivers audio late.
+- **Faster recovery.** An isolated timing spike no longer restarts the full stability check. Repeated delays and real audio gaps still trigger extra protection.
+- **Clearer debug logs.** Startup, playback and session summaries now show minimum, average, maximum, P95 and P99 queue times. The log also explains what held back further buffer reductions.
+
 ## RSASIO+ 1.31
 
 ### Highlights

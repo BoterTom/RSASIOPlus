@@ -73,6 +73,7 @@ void WasapiStreamOutput::Start()
 	ResetResampler();
 	m_queue = {};
 	m_sessionStart=GetTickCount();
+	if (m_adaptiveLatency) m_volumeHint.Begin();
 	m_lastSubmit.store(0, std::memory_order_relaxed);
 	m_longestSubmit=0;
     m_overflow.store(false);
@@ -228,10 +229,12 @@ UINT32 WasapiStreamOutput::PlanRender(UINT32 requested, UINT32 padding, UINT32 p
 {
 	if (!m_adaptiveLatency || !period || !padding || m_inGap || !requested ||
 		available >= InputNeeded(requested)) return requested;
-	const UINT32 guard = (period+7)/8;
-	const UINT32 minimum = period + guard;
+	// Deferral is limited both by the packet budget and by the audio left
+	// for the next wake. At 528/480 frames, 18 frames can wait, 30 stay.
+	const UINT32 maxTail = (period + 7) / 8;
+	const UINT32 minimum = period + StreamFill::Guard(period);
 	if (requested + padding <= minimum) return requested;
-	UINT32 lo = (std::max)(requested - (std::min)(requested-1, guard),
+	UINT32 lo = (std::max)(requested - (std::min)(requested-1, maxTail),
 		padding < minimum ? minimum-padding : 1u);
 	if (available < InputNeeded(lo)) return requested;
 	UINT32 hi = requested;
@@ -255,19 +258,31 @@ UINT32 WasapiStreamOutput::SelectPacket(UINT32 requested, UINT32 padding, UINT32
 	return frames;
 }
 
-void WasapiStreamOutput::UpdateResampleStep(UINT32 rendered, UINT32 deferredFrames, DWORD now)
+void WasapiStreamOutput::UpdateResampleStep(UINT32 rendered, UINT32 deferredFrames, DWORD now, bool overflow)
 {
 	const double dt = (std::min)(0.1, double(rendered) / m_outputSampleRate);
 	const uint32_t queued = m_ring.GetAvailableFrames() + HeldFrames();
 	const bool catchingUp = deferredFrames || m_deferredFrames;
-	m_queue.Adjust(now, m_blockGap, m_newGap, m_low && !catchingUp, deferredFrames && !m_deferredFrames);
+	if (m_queue.startup && !m_queue.volumeHint && m_volumeHint.Ready()) {
+		m_queue.InputReady(now);
+		if (m_stats && m_stats->firstReductionMs == UINT32_MAX && m_stats->volumeHintMs == UINT32_MAX)
+			m_stats->volumeHintMs = now - m_sessionStart;
+	}
+	const auto decision = m_queue.Adjust(now, m_blockGap, m_newGap, m_low && !catchingUp,
+		deferredFrames && !m_deferredFrames, m_trimmed || overflow);
 	if (m_stats) {
+		if (m_adaptiveLatency && !m_queue.startup && m_stats->firstReductionMs == UINT32_MAX)
+			m_stats->firstReductionMs = now - m_sessionStart;
 		auto& s=*m_stats->active;
-		s.Observe(queued, m_sourceSampleRate);
+		++s.blocks;
+		++s.decisions[static_cast<size_t>(decision)];
+		const double reserveMs = 1000. * queued / m_sourceSampleRate;
+		s.reserve.Observe(reserveMs);
 		s.deferred += deferredFrames != 0;
 		if (deferredFrames > m_deferredFrames) s.withheld += deferredFrames - m_deferredFrames;
 		s.maxDeferred = (std::max)(s.maxDeferred, deferredFrames);
-		m_stats->combinedMs = m_stats->lastFillMs + 1000.*queued/m_sourceSampleRate;
+		m_stats->combinedMs = m_stats->lastFillMs + reserveMs;
+		s.combined.Observe(m_stats->combinedMs);
 		const UINT32 required=Direct()?0:m_taps/2;
 		s.minFree=(std::min)(s.minFree,queued-(std::min)(queued,required));
 		if (m_stats->firstFloorMs==UINT32_MAX && m_queue.reserve==m_queue.floor)
@@ -381,7 +396,7 @@ void WasapiStreamOutput::RenderFrames(BYTE* output, UINT32 frames, const WAVEFOR
 	const bool isFloat = m_float;
 	const WORD containerBitsPerSample = m_bits, validBitsPerSample = m_validBits;
 	m_blockGap = m_newGap = false;
-	if (m_stats) m_stats->active = GetTickCount() - m_sessionStart < 45000 ? &m_stats->startup : &m_stats->play;
+	if (m_stats) m_stats->active = m_queue.startup ? &m_stats->startup : &m_stats->play;
 	const WORD channels = format->nChannels;
 	const WORD bytesPerSample = containerBitsPerSample / 8;
 	const float volume = (float)m_volumePercent / 100.0f;
@@ -477,21 +492,30 @@ void WasapiStreamOutput::RenderFrames(BYTE* output, UINT32 frames, const WAVEFOR
     if (m_stats) (m_usingDirectPath ? m_stats->direct : m_stats->filtered) += frames;
 }
 
-void WasapiStreamOutput::Stats::Segment::Observe(uint32_t frames, uint32_t rate)
+void WasapiStreamOutput::Stats::Depth::Observe(double ms)
 {
-	minimum = (std::min)(minimum, frames);
-	maximum = (std::max)(maximum, frames);
-	sum += frames;
-	++blocks;
-	++bins[(size_t)(std::min<uint64_t>)(bins.size() - 1, (uint64_t(frames) * 10000 + rate / 2) / rate)];
+	minimum = (std::min)(minimum, ms);
+	maximum = (std::max)(maximum, ms);
+	sum += ms;
+	const double bucket = ms <= 50. ? ms * 10. : ms + 450.;
+	++bins[(std::min)(bins.size() - 1, size_t(bucket + .5))];
 }
 
-double WasapiStreamOutput::Stats::Segment::Percentile(unsigned percent) const
+double WasapiStreamOutput::Stats::Depth::Percentile(unsigned percent, uint64_t blocks) const
 {
 	uint64_t count = 0;
 	for (size_t i = 0; i < bins.size(); ++i)
-		if ((count += bins[i]) * 100 >= blocks * percent) return i / 10.0;
+		if ((count += bins[i]) * 100 >= blocks * percent)
+			return i <= 500 ? i / 10. : double(i - 450);
 	return 0;
+}
+
+void WasapiStreamOutput::Stats::Depth::Merge(const Depth& other)
+{
+	minimum = (std::min)(minimum, other.minimum);
+	maximum = (std::max)(maximum, other.maximum);
+	sum += other.sum;
+	for (size_t i = 0; i < bins.size(); ++i) bins[i] += other.bins[i];
 }
 
 void WasapiStreamOutput::Discard(uint32_t frames)
@@ -526,6 +550,19 @@ void WasapiStreamOutput::WorkerThread()
 	m_accept.store(false);
     if (!m_stats) return;
     auto& stats = *m_stats;
+	// Report transitions after playback so no file I/O runs on a render wake.
+	if (m_adaptiveLatency && stats.paddingCount) {
+		if (stats.volumeHintMs != UINT32_MAX)
+			RS_INFO << m_logLabel << ": ASIO input volume hint at " << stats.volumeHintMs << " ms" << std::endl;
+		if (stats.firstReductionMs != UINT32_MAX) {
+			RS_INFO << m_logLabel << ": first adaptive reduction at " << stats.firstReductionMs
+				<< (stats.volumeHintMs == UINT32_MAX ? " ms (stable audio fallback)" : " ms (input volume + stable audio)") << std::endl;
+		} else {
+			RS_INFO << m_logLabel << ": no adaptive reduction during this session" << std::endl;
+		}
+		RS_INFO << m_logLabel << ": first Windows fill floor (ms, -1 if never) "
+			<< (stats.firstFillFloorMs == UINT32_MAX ? -1LL : static_cast<long long>(stats.firstFillFloorMs)) << std::endl;
+	}
     if (stats.paddingCount)
         RS_INFO << m_logLabel << ": padding before min / after average,max (frames) "
             << stats.minPadding << "/" << double(stats.paddingSum)/stats.paddingCount << "/" << stats.maxPadding
@@ -534,16 +571,39 @@ void WasapiStreamOutput::WorkerThread()
             << stats.render.longest*stats.render.us << ", longest wake interval us " << stats.wake.longest*stats.wake.us
             << ", discarded prime/reconnect " << stats.primeLoss << "/" << stats.reconnectLoss << std::endl;
     const double ms = 1000.0 / m_sourceSampleRate;
-	for (const auto* s : { &m_stats->startup, &m_stats->play })
+	const auto logDepth = [&](const char* phase, const Stats::Depth& depth, uint64_t blocks) {
+		if (!blocks) return;
+		RS_INFO << std::dec << m_logLabel << " " << phase
+			<< ": endpoint + source queue min/avg/max " << depth.minimum << "/" << depth.sum / blocks
+			<< "/" << depth.maximum << " ms, p95/p99 " << depth.Percentile(95, blocks)
+			<< "/" << depth.Percentile(99, blocks) << " ms, writes " << blocks << std::endl;
+	};
+	for (const auto* s : { &stats.startup, &stats.play })
 	{
 		if (!s->blocks) continue;
-		RS_INFO << std::dec << m_logLabel << (s == &m_stats->startup ? " startup" : " playback")
-			<< ": reserve min/avg/max " << s->minimum * ms << "/" << s->sum * ms / s->blocks
-			<< "/" << s->maximum * ms << " ms, p95/p99 (cap 50 ms) " << s->Percentile(95)
-			<< "/" << s->Percentile(99) << " ms, underrun events/frames " << s->gaps << "/" << s->missing
+		const auto phase = s == &stats.startup ? "startup" : "playback";
+		logDepth(phase, s->combined, s->blocks);
+		RS_INFO << std::dec << m_logLabel << " " << phase
+			<< ": reserve min/avg/max " << s->reserve.minimum << "/" << s->reserve.sum / s->blocks
+			<< "/" << s->reserve.maximum << " ms, p95/p99 " << s->reserve.Percentile(95, s->blocks)
+			<< "/" << s->reserve.Percentile(99, s->blocks) << " ms, underrun events/frames " << s->gaps << "/" << s->missing
 			<< ", deferred packets/frames (new)/max tail " << s->deferred << "/" << s->withheld << "/" << s->maxDeferred
 			<< ", empty padding reads " << s->empty << ", free reserve min " << s->minFree*ms << " ms" << std::endl;
+		if (m_adaptiveLatency) {
+			using D = StreamDecision;
+			const auto count = [&](D d) { return s->decisions[static_cast<size_t>(d)]; };
+			RS_INFO << m_logLabel << " " << phase << ": reductions reserve/fill "
+				<< count(D::ReserveDown) << "/" << count(D::FillDown) << ", at floor " << count(D::Floor)
+				<< ", holds (writes) timer " << count(D::Wait) << ", settling " << count(D::Settling)
+				<< ", wake jitter " << count(D::Jitter) << ", endpoint pressure " << count(D::Pressure)
+				<< ", refilling " << count(D::Refill) << ", low source " << count(D::Low)
+				<< ", short write/catch-up " << count(D::Partial) << ", underrun " << count(D::Gap)
+				<< ", overflow/trim " << count(D::Reset) << std::endl;
+		}
 	}
+	// Combine sample counts after the worker stops. Averaging phase percentiles is invalid.
+	stats.startup.combined.Merge(stats.play.combined);
+	logDepth("session", stats.startup.combined, stats.startup.blocks + stats.play.blocks);
 	if (stats.paddingCount)
 		RS_INFO << m_logLabel << ": endpoint fill min/final " << stats.minFillMs << "/" << stats.lastFillMs
 			<< " ms, final endpoint + source queue " << stats.combinedMs
@@ -592,11 +652,11 @@ void WasapiStreamOutput::RunEndpoint()
 	IAudioRenderClient* renderClient = nullptr;
 	IAudioClock* deviceClock = nullptr;
 	UINT64 clockFrequency = 0;
-	StreamFill control{};
 	UINT32 startExtra = 0, startupQueueFrames = 0;
 	WAVEFORMATEX* mixFormat = nullptr;
 	HANDLE audioEvent = nullptr;
-	UINT32 bufferFrames = 0, fillFrames=0;
+	UINT32 bufferFrames = 0;
+	const auto& fillFrames = m_queue.fill.target;
 	UINT32 selectedPeriodFrames = 0;
 
 	HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
@@ -651,14 +711,9 @@ void WasapiStreamOutput::RunEndpoint()
 	m_nominalResampleStep = (double)m_sourceSampleRate / (double)m_outputSampleRate;
 	try { m_resampler.Initialize(m_nominalResampleStep,true,0,m_outputSampleRate); }
     catch (const std::bad_alloc&) { goto cleanup; }
-	control.Configure(bufferFrames,selectedPeriodFrames,m_outputSampleRate,m_adaptiveLatency,GetTickCount());
-	fillFrames=control.target;
 	if (m_adaptiveLatency && SUCCEEDED(audioClient->GetService(IID_PPV_ARGS(&deviceClock))) && deviceClock) {
 		if (deviceClock->GetFrequency(&clockFrequency)!=S_OK) clockFrequency=0;
 	}
-    if (m_stats) RS_INFO << m_logLabel << ": WASAPI capacity " << bufferFrames
-        << ", fill " << fillFrames << ", Kaiser " << m_resampler.Taps()
-        << " taps, FIR delay " << 1000.*m_resampler.Delay()/m_sourceSampleRate << " ms" << std::endl;
 	ResetResampler();
 
 	// Prime the target depth once. Only the post-render reserve remains in software.
@@ -669,6 +724,10 @@ void WasapiStreamOutput::RunEndpoint()
 		m_queue.Configure(m_sourceSampleRate, m_maxCallbackFrames,
 			toSource(selectedPeriodFrames ? selectedPeriodFrames : bufferFrames), configured,
 			m_taps / 2 + 1, capacity, m_adaptiveLatency, GetTickCount());
+		m_queue.fill.Configure(bufferFrames, selectedPeriodFrames, m_outputSampleRate, m_adaptiveLatency, m_queue.started);
+		if (m_stats) RS_INFO << m_logLabel << ": WASAPI capacity " << bufferFrames
+			<< ", fill " << fillFrames << ", Kaiser " << m_resampler.Taps()
+			<< " taps, FIR delay " << 1000.*m_resampler.Delay()/m_sourceSampleRate << " ms" << std::endl;
 		RS_INFO << std::dec << m_logLabel << ": " << (m_adaptiveLatency ? "adaptive" : "fixed")
 			<< " target " << 1000.0 * (m_queue.period + m_queue.reserve) / m_sourceSampleRate
 			<< " ms, reserve " << 1000.0 * m_queue.reserve / m_sourceSampleRate
@@ -744,6 +803,7 @@ void WasapiStreamOutput::RunEndpoint()
 		uint64_t lastWake=0, produced=0, lastClockTime=0;
 		UINT32 writePos=m_ring.WritePosition();
 		DWORD lastClock=GetTickCount();
+		m_queue.quietSince = lastClock; // Priming time is not stable playback.
 		while (true)
 		{
 			const DWORD waitResult = WaitForMultipleObjects(watcher ? 3 : 2, waitHandles, FALSE, 2000);
@@ -815,6 +875,9 @@ void WasapiStreamOutput::RunEndpoint()
 				auto& seg=*m_stats->active;
 				seg.empty+=paddingFrames==0;
 				const double fillMs=1000.*(paddingFrames+availableFrames)/m_outputSampleRate;
+				if (m_adaptiveLatency && m_stats->firstFillFloorMs == UINT32_MAX &&
+					m_queue.fill.AtMinimum() && availableFrames == requested)
+					m_stats->firstFillFloorMs = now - m_sessionStart;
 				m_stats->lastFillMs=fillMs;
 				m_stats->minFillMs=(std::min)(m_stats->minFillMs,fillMs);
 				const bool newTail=availableFrames<requested && !m_deferredFrames;
@@ -847,13 +910,11 @@ void WasapiStreamOutput::RunEndpoint()
 				m_clock.ObserveClocks(produced,pos,clockFrequency,m_sourceSampleRate,valid);
 				lastClockTime=stamp;
 			}
-			const bool spare=m_ring.GetAvailableFrames()+HeldFrames()>=m_queue.reserve+(m_queue.step+7)/8;
-			control.Observe(now,paddingFrames,requested,availableFrames,interval,m_blockGap,spare);
-			if (fillFrames!=control.target) {
-				fillFrames=control.target;
-				m_queue.lastChange=now;
+			if (m_adaptiveLatency) {
+				const bool spare=m_ring.GetAvailableFrames()+HeldFrames()>=m_queue.reserve+(m_queue.step+7)/8;
+				m_queue.ObserveEndpoint(now, paddingFrames, requested, availableFrames, interval, m_blockGap, spare);
 			}
-			UpdateResampleStep(availableFrames,requested-availableFrames,now);
+			UpdateResampleStep(availableFrames,requested-availableFrames,now,overflow);
 		}
 	}
 

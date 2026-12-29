@@ -5,6 +5,7 @@
 #include "asio.h"
 #include "AudioRingBuffer.h"
 #include "StreamQueue.h"
+#include "StreamVolumeHint.h"
 #include "PolyphaseResampler.h"
 #include <array>
 #include "AudioTiming.h"
@@ -48,7 +49,7 @@ private:
 	UINT32 PlanRender(UINT32 requested, UINT32 padding, UINT32 period, UINT32 available) const;
 	UINT32 SelectPacket(UINT32 requested, UINT32 padding, UINT32 period, UINT32 available);
 	bool RenderFirBlock(float* output, UINT32 frames);
-	void UpdateResampleStep(UINT32 rendered, UINT32 deferredFrames, DWORD now);
+	void UpdateResampleStep(UINT32 rendered, UINT32 deferredFrames, DWORD now, bool overflow = false);
 
 	AudioRingBuffer m_ring;
 	std::string m_deviceName;
@@ -78,18 +79,25 @@ private:
 	double m_nominalResampleStep = 1.0;
 	StreamClock m_clock;
 	StreamQueue m_queue{};
+	StreamVolumeHint m_volumeHint;
 	UINT32 m_deferredFrames = 0;
 	bool m_autoReconnect = true, m_inGap = false, m_blockGap = false, m_newGap = false;
 	struct Stats {
+		struct Depth {
+			double minimum = 1e9, maximum = 0, sum = 0;
+			// 0.1 ms through 50 ms, then 1 ms through 1000 ms.
+			std::array<uint32_t, 1451> bins{};
+			void Observe(double ms);
+			double Percentile(unsigned percent, uint64_t blocks) const;
+			void Merge(const Depth& other);
+		};
 		struct Segment {
-			uint32_t minimum = UINT32_MAX, maximum = 0;
-			uint64_t sum = 0, blocks = 0, gaps = 0, missing = 0;
+			Depth reserve, combined;
+			std::array<uint64_t, static_cast<size_t>(StreamDecision::Count)> decisions{};
+			uint64_t blocks = 0, gaps = 0, missing = 0;
 			uint64_t deferred = 0, withheld = 0, empty = 0;
 			uint32_t maxDeferred = 0;
 			uint32_t minFree = UINT32_MAX;
-			std::array<uint32_t, 501> bins{};
-			void Observe(uint32_t frames, uint32_t rate);
-			double Percentile(unsigned percent) const;
 		} startup, play;
 		Segment* active = nullptr;
 		uint64_t discarded = 0, retries = 0, direct=0, filtered=0, reconnectLoss=0, primeLoss=0;
@@ -104,6 +112,8 @@ private:
 		unsigned recorded=0;
 		double minFillMs=1e9, lastFillMs=0, combinedMs=0;
 		DWORD firstFloorMs=UINT32_MAX;
+		DWORD firstFillFloorMs=UINT32_MAX;
+		DWORD volumeHintMs=UINT32_MAX, firstReductionMs=UINT32_MAX;
         AudioTiming render, wake;
 	};
 	// Producer timing is collected only while stream diagnostics are enabled.

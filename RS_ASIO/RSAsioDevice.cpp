@@ -116,6 +116,8 @@ bool RSAsioDevice::SetEndpointVolumeLevelScalar(float fLevel)
 	std::lock_guard<std::mutex> lock(m_EndpointVolumeSetMutex);
 	m_SoftwareEndpointVolumeAmplitude.store(VolumeTaper::ScalarToAmplitude(fLevel), std::memory_order_relaxed);
 	m_SoftwareEndpointVolumeScalar.store(fLevel, std::memory_order_release);
+	if (m_Config.inputVolumeWrites)
+		m_Config.inputVolumeWrites->fetch_add(1, std::memory_order_relaxed);
 	return true;
 }
 

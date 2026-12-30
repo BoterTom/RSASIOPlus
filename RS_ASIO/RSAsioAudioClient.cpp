@@ -770,7 +770,7 @@ bool RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx,unsigned syncGenerat
         const bool silence=fresh && m_silent && !m_bridge;
         // For a silent block the host clears every output once after dispatch.
         written=!silence && (fresh || m_bridge);
-        if (written && m_routes.size()!=m_AsioSharedHost.ActiveOutputs()) m_AsioSharedHost.ClearOutputs(buffIdx);
+        if (written && !m_unusedOutputs.empty()) AsioSharedHost::ClearOutputs(m_unusedOutputs, buffIdx);
         if (silence) {
             m_previousGain=gain;
             m_gainFrames=0;
@@ -844,14 +844,18 @@ bool RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx,unsigned syncGenerat
     {
         const bool process = m_bridge || gain != 1.f || (m_previousGain >= 0 && m_previousGain != gain);
         m_frontBufferFrames = frames;
-        if (process && m_routes.size()<fmt.nChannels) std::fill_n(mix,2*frames,0.f);
-        if (!process && m_routes.size() < fmt.nChannels)
-            std::fill(m_buffers[m_front].begin(), m_buffers[m_front].end(), 0);
-        for (const auto& ch : m_routes)
-        {
-            BYTE* dst = process ? (BYTE*)(mix + ch.mix) : m_buffers[m_front].data() + ch.mix * m_gameSampleBytes;
-            (process?ch.scaled:ch.raw)((BYTE*)ch.buffer->buffers[buffIdx],ch.bytes,
-                dst,process?2*sizeof(float):fmt.nBlockAlign,frames);
+        BYTE* dst = process ? reinterpret_cast<BYTE*>(mix) : m_buffers[m_front].data();
+        const WORD bytes = process ? sizeof(float) : m_gameSampleBytes;
+        if (m_duplicateMono) {
+            const auto& ch = m_routes.front();
+            (process ? ch.scaled : ch.raw)((const BYTE*)ch.buffer->buffers[buffIdx], ch.bytes, dst, bytes, frames);
+            AudioProcessing::ExpandMono(dst, bytes, frames);
+        } else {
+            const WORD stride = process ? 2 * sizeof(float) : fmt.nBlockAlign;
+            if (m_routes.size() < fmt.nChannels) memset(dst, 0, size_t(frames) * stride);
+            for (const auto& ch : m_routes)
+                (process ? ch.scaled : ch.raw)((const BYTE*)ch.buffer->buffers[buffIdx], ch.bytes,
+                    dst + ch.mix * bytes, stride, frames);
         }
         if (process)
         {
@@ -951,6 +955,16 @@ void RSAsioAudioClient::UpdateChannelMap()
                     isOutput ? channelMap[i] : int(i), raw, scaled});
         }
 	}
+    m_duplicateMono = !isOutput && m_routes.size() == 2 && m_routes[0].buffer == m_routes[1].buffer;
+    m_unusedOutputs.clear();
+    if (isOutput && m_routes.size() != m_AsioSharedHost.Outputs().size()) {
+        // Some drivers require opening every channel. Cache the complement
+        // once so the callback only clears outputs it will leave untouched.
+        for (const auto& out : m_AsioSharedHost.Outputs())
+            if (std::none_of(m_routes.begin(), m_routes.end(),
+                    [&](const Route& route) { return route.buffer == out.buffer; }))
+                m_unusedOutputs.push_back(out);
+    }
 }
 
 void RSAsioAudioClient::ResetResamplerState()

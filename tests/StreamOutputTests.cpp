@@ -46,7 +46,6 @@ struct StreamOutputTests
                 const auto available=s.m_ring.GetAvailableFrames();
                 const auto n=s.SelectPacket(request,padding,480,available);
                 CHECK((i || n==474) && n<=request && request-n<=60);
-                s.m_low=available<=s.InputNeeded(request)+6;
                 s.RenderFrames(reinterpret_cast<BYTE*>(output),n,&format);
                 CHECK(!s.m_blockGap && std::abs(output[2*n-1]-.25f)<1e-5);
                 s.UpdateResampleStep(n,request-n,50000+10*i);
@@ -67,6 +66,50 @@ struct StreamOutputTests
         CHECK(s.m_ring.WriteStereo(source,128,2));
         s.RenderFrames(reinterpret_cast<BYTE*>(output),128,&format);
         CHECK(!s.m_blockGap);
+    }
+
+    static void SynchronousRefill(WasapiStreamOutput& s, const WAVEFORMATEX& format)
+    {
+        s.m_ring.Reset();
+        s.ResetResampler();
+        s.m_inGap=false;
+        auto& q=s.m_queue;
+        q.Configure(48000,64,480,0,41,4096,true,0);
+        q.fill.Configure(1056,480,48000,true,0);
+        q.InputReady(0);
+        for (unsigned t=5000; t<=25000; t+=5000) {
+            q.ObserveEndpoint(t,q.fill.target-480,480,480,.01,false,false);
+            q.Adjust(t,false);
+        }
+        CHECK(q.fill.target==528 && q.reserve==q.floor);
+        float source[960]{}, out[1024]{};
+        CHECK(s.m_ring.WriteStereo(source,q.reserve,2));
+        UINT32 previous=528;
+        for (DWORD i=1; i<=1200; ++i) {
+            const auto now=25000+10*i;
+            CHECK(s.m_ring.WriteStereo(source,480,2));
+            const UINT32 padding=previous-480;
+            previous=q.fill.target;
+            const auto n=previous-padding;
+            CHECK(n<=512 && s.SelectPacket(n,padding,480,s.m_ring.GetAvailableFrames())==n);
+            s.RenderFrames(reinterpret_cast<BYTE*>(out),n,&format);
+            CHECK(!s.m_blockGap);
+            auto queued=s.m_ring.GetAvailableFrames()+s.HeldFrames();
+            q.ObserveEndpoint(now,padding,n,n,i<=2?.0112:.010,false,q.Spare(queued),480,.0001);
+            s.UpdateResampleStep(n,0,now,false,queued);
+        }
+        CHECK(q.fill.target==540 && !q.fill.Growing() && q.ControlReserve(false)==q.floor);
+        if (s.m_stats) {
+            auto& e=s.m_stats->endpoint;
+            CHECK(e.failed==1);
+            e.Record(540,10,0,false,false,false);
+            e.Record(528,5010,5,false,true,false);
+            e.Record(534,7010,2,true,false,false);
+            e.Record(540,7510,.5,false,false,false);
+            e.Record(540,17510,10,false,false,true);
+            CHECK(e.firstFloor==5010 && e.levels[0].firstStable==17510);
+            CHECK(e.levels[0].seconds==15 && e.levels[1].seconds==2 && e.other==.5 && e.total==17.5);
+        }
     }
 
     static void ShortPacket(WasapiStreamOutput& s, const WAVEFORMATEX& format)
@@ -197,6 +240,7 @@ struct StreamOutputTests
         CHECK(s.m_ring.GetAvailableFrames()+s.HeldFrames()>=64);
         ShortPacket(s,format);
         RecoverWithoutSurplus(s,format);
+        SynchronousRefill(s,format);
         // A volume hint only arms the countdown. It must also work without diagnostics.
         s.m_sessionStart = 1000;
         s.m_queue.Configure(48000,64,480,0,41,4096,true,s.m_sessionStart);

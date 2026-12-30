@@ -48,8 +48,12 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioCaptureClient::GetBuffer(BYTE **ppData, UIN
 	if (pu64QPCPosition)
 	{
 		static const UINT64 frequency = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return UINT64(f.QuadPart); }();
-		*pu64QPCPosition = frequency ? (backbufferTimestamp / frequency) * 10000000 +
-			(backbufferTimestamp % frequency) * 10000000 / frequency : 0;
+		// A 10 MHz counter already reports the 100 ns units expected by WASAPI.
+		if (frequency == 10000000)
+			*pu64QPCPosition = backbufferTimestamp;
+		else
+			*pu64QPCPosition = frequency ? (backbufferTimestamp / frequency) * 10000000 +
+				(backbufferTimestamp % frequency) * 10000000 / frequency : 0;
 	}
 
 	if (!backbuffer) return AUDCLNT_S_BUFFER_EMPTY;

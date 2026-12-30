@@ -47,9 +47,9 @@ private:
 	bool Direct() const;
 	UINT32 InputNeeded(UINT32 frames) const;
 	UINT32 PlanRender(UINT32 requested, UINT32 padding, UINT32 period, UINT32 available) const;
-	UINT32 SelectPacket(UINT32 requested, UINT32 padding, UINT32 period, UINT32 available);
+	UINT32 SelectPacket(UINT32 requested, UINT32 padding, UINT32 period, UINT32 available, UINT32 needed = UINT32_MAX);
 	bool RenderFirBlock(float* output, UINT32 frames);
-	void UpdateResampleStep(UINT32 rendered, UINT32 deferredFrames, DWORD now, bool overflow = false);
+	void UpdateResampleStep(UINT32 rendered, UINT32 deferredFrames, DWORD now, bool overflow = false, UINT32 queued = UINT32_MAX);
 
 	AudioRingBuffer m_ring;
 	std::string m_deviceName;
@@ -101,8 +101,21 @@ private:
 		} startup, play;
 		Segment* active = nullptr;
 		uint64_t discarded = 0, retries = 0, direct=0, filtered=0, reconnectLoss=0, primeLoss=0;
-        uint64_t lastWake=0, paddingSum=0, paddingCount=0;
-        UINT32 minPadding=UINT32_MAX, maxPadding=0;
+		uint64_t paddingCount=0, intervals=0, steadyWrites=0;
+		double minPaddingMs=1e9, fillSumMs=0, maxFillMs=0;
+		Depth intervalsMs, steady;
+		struct Endpoint {
+			struct Level { uint32_t target=0, firstStable=UINT32_MAX; double seconds=0; };
+			std::array<Level, 8> levels{};
+			Level* current = nullptr;
+			double total=0, other=0, consumed=0;
+			uint64_t reads=0;
+			uint32_t failed=0, restored=0;
+			uint32_t firstFloor=UINT32_MAX;
+			void Record(uint32_t target, uint32_t elapsed, double seconds, bool ramping,
+				bool atFloor, bool settled);
+			void Report(const std::string& label, uint32_t rate) const;
+		} endpoint;
 		struct Incident {
 			DWORD elapsed;
 			UINT32 padding, ready, requested, written;
@@ -112,9 +125,8 @@ private:
 		unsigned recorded=0;
 		double minFillMs=1e9, lastFillMs=0, combinedMs=0;
 		DWORD firstFloorMs=UINT32_MAX;
-		DWORD firstFillFloorMs=UINT32_MAX;
 		DWORD volumeHintMs=UINT32_MAX, firstReductionMs=UINT32_MAX;
-        AudioTiming render, wake;
+		AudioTiming render;
 	};
 	// Producer timing is collected only while stream diagnostics are enabled.
 	std::atomic<uint64_t> m_lastSubmit{0};

@@ -847,9 +847,9 @@ void AsioSharedHost::DisplayCurrentError() const
 	RS_ERROR << "ASIO Error: " << err << std::endl;
 }
 
-void AsioSharedHost::ClearOutputs(unsigned index) const
+void AsioSharedHost::ClearOutputs(const std::vector<Output>& outputs, unsigned index)
 {
-    for (const auto& out:m_outputs) memset(out.buffer->buffers[index],0,out.bytes);
+    for (const auto& out : outputs) memset(out.buffer->buffers[index], 0, out.bytes);
 }
 
 void __cdecl AsioSharedHost::AsioCalback_bufferSwitch(long index, ASIOBool)
@@ -862,7 +862,7 @@ void __cdecl AsioSharedHost::AsioCalback_bufferSwitch(long index, ASIOBool)
         bool written=false;
         for (auto* client : m_plans[m_currentPlan.load()])
             written |= client->OnAsioBufferSwitch(unsigned(index),sync);
-        if (!written) ClearOutputs(index);
+        if (!written) ClearOutputs(m_outputs, index);
         if (m_PostOutputReady) m_Driver->outputReady();
         if (m_debug) m_timing.Observe(AudioTiming::Now()-start);
     }

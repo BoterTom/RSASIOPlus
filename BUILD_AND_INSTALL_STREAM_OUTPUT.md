@@ -1,4 +1,4 @@
-# Build and test RSASIO+ 1.33
+# Build and test RSASIO+ 1.35
 
 Install the Visual Studio 2022 C++ desktop workload with MSVC v143, x86 tools and a Windows SDK. Open an **x86 Native Tools Command Prompt** in the repository root.
 
@@ -22,6 +22,6 @@ The suite checks ring buffer ordering, adaptive buffering, PCM conversion, filte
 
 ## Package and install
 
-From PowerShell in the repository root, run `./Package.ps1` to create a verified ZIP under `bin`. Choose a fresh output directory with `-Destination` for repeat runs. The local packaging label is `RSASIO+ 1.33`. The published archive uses the name `RSASIO-Plus-1.33-x86.zip`.
+From PowerShell in the repository root, run `./Package.ps1` to create a verified ZIP under `bin`. Choose a fresh output directory with `-Destination` for repeat runs. The local packaging label is `RSASIO+ 1.35`. The published archive uses the name `RSASIO-Plus-1.35-x86.zip`.
 
 [Installation and configuration](README.md#quick-start) | [Stream settings](RS_ASIO/RS_ASIO_STREAM_OUTPUT.md)

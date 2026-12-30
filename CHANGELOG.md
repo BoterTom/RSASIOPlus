@@ -1,5 +1,30 @@
 # Changelog
 
+## RSASIO+ 1.35
+
+RSASIO+ 1.35 helps the Windows audio stream hold a lower buffer and recover more smoothly when timing changes. The ASIO buffer size and resampling filters are unchanged.
+
+### Adaptive Windows streaming
+
+- **Lower buffering on stable devices.** RSASIO+ now measures the audio Windows consumed, the time between successful writes and the time spent rendering each packet. Small timing variations can pass the stability check when the queue still has enough audio.
+- **A more cautious final step.** With a 10 ms Windows period, the controller can hold 11.25 ms of audio and try 11 ms when at least 99% of recent writes leave enough headroom. The peak demand must also fit. Other periods scale automatically.
+- **Separate checks for the game and Windows.** A late game block and a delayed Windows write now affect different parts of the decision. The controller still lowers one buffer target at a time.
+- **Safer short writes.** Recent demand limits how much audio can wait for the next packet. Samples stay in order, and the stream keeps enough audio queued for the next Windows pass.
+- **More reliable recovery.** If a lower target proves unstable, the stream returns to the previous level in small steps. It can rebuild headroom even when the source and output clocks run at exactly the same speed. Repeated failures delay the next attempt by 15, 30 and then 60 seconds.
+
+### ASIO and audio processing
+
+- Skip redundant clearing of active outputs on multichannel interfaces. Silent or missing blocks still clear every output.
+- Convert mono input once when both channels use the same signal. Preserve sample precision when duplicating it to stereo.
+- Avoid unnecessary timestamp conversions on systems with a 10 MHz performance counter. Reuse queue measurements and sample counts during rendering.
+- Keep valid hardware clock estimates available while the controller adjusts to a new buffer target. Reset timing history when the Windows device reconnects.
+
+### Diagnostics and configuration
+
+- Add a `steady` queue summary after 10 seconds without a target change. The existing startup, playback and session summaries remain available.
+- Show time spent at each Windows target, write interval percentiles, failed reductions and completed recoveries. These statistics require logging, debug mode and stream statistics to be enabled.
+- Report blank or invalid `BufferMilliseconds` and `PeriodMilliseconds` values with the INI line number, valid range and setting kept in use.
+
 ## RSASIO+ 1.33
 
 - **Earlier buffer adjustments.** When Rocksmith sets an ASIO input's volume a second time, RSASIO+ can reduce buffering after five seconds of stable playback. Without that signal, it waits for 15 stable seconds.

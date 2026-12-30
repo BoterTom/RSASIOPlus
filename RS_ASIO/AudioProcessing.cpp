@@ -197,6 +197,38 @@ bool AudioProcessing::CopyConvertFormat(const BYTE* inData, ASIOSampleType inSam
 	return true;
 }
 
+// The first half of the destination contains converted mono samples.
+// Expand backwards so no write can overwrite a sample still to be read.
+template<unsigned bytes>
+static void ExpandMonoInPlace(BYTE* data, DWORD frames)
+{
+    if constexpr (bytes == 4) {
+        while (frames >= 4) {
+            frames -= 4;
+            const auto x = _mm_loadu_si128((const __m128i*)(data + 4 * frames));
+            auto* out = (__m128i*)(data + 8 * frames);
+            _mm_storeu_si128(out, _mm_unpacklo_epi32(x, x));
+            _mm_storeu_si128(out + 1, _mm_unpackhi_epi32(x, x));
+        }
+    }
+    while (frames) {
+        --frames;
+        BYTE* dst = data + 2 * bytes * frames;
+        if (frames) memcpy(dst, data + bytes * frames, bytes);
+        memcpy(dst + bytes, dst, bytes);
+    }
+}
+
+void AudioProcessing::ExpandMono(BYTE* data, WORD sampleBytes, DWORD frames)
+{
+    switch (sampleBytes) {
+    case 2: return ExpandMonoInPlace<2>(data, frames);
+    case 3: return ExpandMonoInPlace<3>(data, frames);
+    case 4: return ExpandMonoInPlace<4>(data, frames);
+    case 8: return ExpandMonoInPlace<8>(data, frames);
+    }
+}
+
 void AudioProcessing::ToFloatStereo(const BYTE* src, ASIOSampleType type, WORD channels, DWORD frames, float* dst)
 {
     const WORD bytes = GetAsioSampleTypeNumBytes(type);
@@ -205,8 +237,8 @@ void AudioProcessing::ToFloatStereo(const BYTE* src, ASIOSampleType type, WORD c
         CopyConvertFormat(src, type, bytes, frames * 2, (BYTE*)dst, ASIOSTFloat32LSB, sizeof(float));
     else
     {
-        CopyConvertFormat(src, type, bytes, frames, (BYTE*)dst, ASIOSTFloat32LSB, 2*sizeof(float));
-        for (DWORD i = 0; i < frames; ++i) dst[2*i+1] = dst[2*i];
+        CopyConvertFormat(src, type, bytes, frames, (BYTE*)dst, ASIOSTFloat32LSB, sizeof(float));
+        ExpandMonoInPlace<sizeof(float)>((BYTE*)dst, frames);
     }
 }
 

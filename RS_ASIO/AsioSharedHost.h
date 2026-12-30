@@ -30,8 +30,9 @@ public:
     auto LockSetup() { return std::unique_lock<std::recursive_mutex>(m_StartStopMutex); }
     bool Matches(REFCLSID id,const std::string& path) const { return m_clsid==id && path==m_AsioDllPath; }
     void RequestChannels(bool output,unsigned base,unsigned count);
-    size_t ActiveOutputs() const { return m_outputs.size(); }
-    void ClearOutputs(unsigned index) const;
+    struct Output { ASIOBufferInfo* buffer; size_t bytes; };
+    const std::vector<Output>& Outputs() const { return m_outputs; }
+    static void ClearOutputs(const std::vector<Output>& outputs, unsigned index);
     long InputLatency() const { return m_inputLatency.load(std::memory_order_acquire); }
     // Read while holding LockSetup(). A negative value means no valid estimate.
     long SetupLatency(bool output) const {
@@ -120,7 +121,6 @@ private:
     Plan m_plans[2];
     std::atomic<unsigned> m_currentPlan{0}, m_readers{0};
     void Publish(unsigned next);
-    struct Output { ASIOBufferInfo* buffer; size_t bytes; };
     std::vector<Output> m_outputs;
     std::vector<unsigned> m_lookup;
     std::vector<unsigned char> m_requested;

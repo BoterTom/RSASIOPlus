@@ -19,6 +19,7 @@ static double rate;
 struct Driver : IAsioDriver {
     float left[2][64]{};
     short right[2][64]{};
+    short unused[2][64]{};
     float in[2][64]{};
     long latency=64;
     unsigned latencyCalls=0;
@@ -34,7 +35,7 @@ struct Driver : IAsioDriver {
     void getErrorMessage(char* s) override { *s=0; }
     ASIOError start() override { CHECK(!running++); return ASE_OK; }
     ASIOError stop() override { CHECK(!--running); return ASE_OK; }
-    ASIOError getChannels(long* a,long* b) override {*a=1;*b=2;return ASE_OK;}
+    ASIOError getChannels(long* a,long* b) override {*a=1;*b=rate==gameRate ? 3 : 2;return ASE_OK;}
     ASIOError getLatencies(long* a,long* b) override {
         ++latencyCalls;
         *a=*b=latency;
@@ -56,9 +57,10 @@ struct Driver : IAsioDriver {
         return ASE_OK;
     }
     ASIOError createBuffers(ASIOBufferInfo* b,long n,long size,ASIOCallbacks* c) override {
-        CHECK(n==3 && size==64);
+        CHECK(n==(rate==gameRate ? 4 : 3) && size==64);
         for (int i=0;i<2;++i) {
-            b[0].buffers[i]=left[i]; b[1].buffers[i]=right[i]; b[2].buffers[i]=in[i];
+            b[0].buffers[i]=left[i]; b[1].buffers[i]=right[i]; b[n-1].buffers[i]=in[i];
+            if (n==4) b[2].buffers[i]=unused[i];
             std::fill_n(in[i],64,0.25f);
         }
         callbacks=*c;
@@ -261,13 +263,18 @@ static void Run()
         CHECK(w->ReleaseBuffer(n,0)==S_OK);
         StreamOutputTests::Verify(*out,n);
         CHECK(out->GetAsioDevice().SetMasterVolumeLevelScalar(1.f));
+        std::fill_n(drv->unused[0],64,123);
         callbacks.bufferSwitch(0,0);
         CHECK(drv->left[0][0]==.5f && drv->right[0][0]==-8192);
+        for (auto value : drv->unused[0]) CHECK(value==0);
         StreamOutputTests::Detach(*out);
         CHECK(out->Stop()==S_OK);
     }
     CHECK(in->Start()==S_OK);
+    std::fill_n(drv->left[1],64,1.f);
+    std::fill_n(drv->right[1],64,123);
     callbacks.bufferSwitch(1,0);
+    for (unsigned j=0;j<64;++j) CHECK(!drv->left[1][j] && !drv->right[1][j]);
     UINT64 resetPos=1;
     CHECK(r->GetBuffer(&p,&size,&flags,&resetPos,nullptr)==S_OK && resetPos==0);
     CHECK(r->ReleaseBuffer(size)==S_OK);

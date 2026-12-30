@@ -46,6 +46,16 @@ int main()
 {
     using namespace AudioProcessing;
     TestDirectRoutes();
+    for (WORD bytes : {2,3,4,8})
+    for (DWORD frames : {1,3,4,7,64,129}) {
+        std::vector<BYTE> data(2*bytes*frames+1,0xad);
+        for (DWORD i=0; i<frames*bytes; ++i) data[i]=BYTE(17*i);
+        ExpandMono(data.data(),bytes,frames);
+        CHECK(data.back()==0xad);
+        for (DWORD i=0; i<frames; ++i)
+            for (WORD j=0; j<2*bytes; ++j)
+                CHECK(data[2*i*bytes+j]==BYTE(17*(i*bytes+j%bytes)));
+    }
     CHECK(DurationToAudioFrames(AudioFramesToDuration(64,48000),48000)==64);
     int32_t wide[]={INT32_MAX,INT32_MIN,32767,32768,-32768,-32769};
     float converted[6];

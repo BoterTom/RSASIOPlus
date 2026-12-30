@@ -253,7 +253,9 @@ static void LoadConfigIni(RSConfig& out)
 				val = trimString(currentLine.substr(posEqual + 1));
 			}
 
-			if (!key.empty() && !val.empty())
+			const bool streamTiming = currentSection == SectionStreamOutput &&
+				(key == "buffermilliseconds" || key == "periodmilliseconds");
+			if (!key.empty() && (!val.empty() || streamTiming))
 			{
 				if (currentSection == SectionConfig)
 				{
@@ -420,21 +422,19 @@ static void LoadConfigIni(RSConfig& out)
 					}
 					else if (key == "device")
 						stream.device = val;
-					else if (key == "buffermilliseconds")
+					else if (streamTiming)
 					{
+						const bool buffer = key == "buffermilliseconds";
+						auto& setting = buffer ? stream.bufferMilliseconds : stream.periodMilliseconds;
+						const int minMs = buffer ? 5 : 1, maxMs = buffer ? 500 : 100;
 						int value = 0;
-						if (parseIntString(val, value) && (value == 0 || (value >= 5 && value <= 500)))
-							stream.bufferMilliseconds = (unsigned)value;
+						if (parseIntString(val, value) && (value == 0 || (value >= minMs && value <= maxMs)))
+							setting = static_cast<unsigned>(value);
 						else
-							RS_ERROR << __FUNCTION__ << " - " << sectionLabel << " BufferMilliseconds must be 0 or 5..500" << std::endl;
-					}
-					else if (key == "periodmilliseconds")
-					{
-						int value = 0;
-						if (parseIntString(val, value) && value >= 0 && value <= 100)
-							stream.periodMilliseconds = (unsigned)value;
-						else
-							RS_ERROR << __FUNCTION__ << " - " << sectionLabel << " PeriodMilliseconds must be 0..100" << std::endl;
+							RS_ERROR << std::dec << sectionLabel << " line " << line << " - invalid "
+								<< (buffer ? "BufferMilliseconds=" : "PeriodMilliseconds=") << (val.empty() ? "<empty>" : val)
+								<< ". Expected 0 or " << minMs << ".." << maxMs
+								<< ". Keeping " << setting << (setting ? " ms" : " (auto)") << std::endl;
 					}
 					else if (key == "volumepercent")
 					{

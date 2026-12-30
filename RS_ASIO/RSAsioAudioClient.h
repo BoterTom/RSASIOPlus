@@ -111,6 +111,8 @@ private:
 	WORD m_validBits = 0;
 	struct Route { ASIOBufferInfo* buffer; ASIOSampleType type; WORD bytes; int mix; AudioProcessing::Converter raw, scaled; };
 	std::vector<Route> m_routes;
+	std::vector<AsioSharedHost::Output> m_unusedOutputs;
+	bool m_duplicateMono = false;
 	std::vector<float> m_mix, m_converted;
 
 	uint64_t m_silenceFrames=0, m_replacedPackets=0;

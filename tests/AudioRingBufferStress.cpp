@@ -224,7 +224,7 @@ static void TestClock()
         {
             // Alternating producer quantization, then a 1 ms target change.
             if (i == 100) error -= 0.001;
-            clock.Update(error + (i % 2 ? 0.0006 : -0.0006), dt, i > 100 + 6 / dt);
+            clock.Update(error + (i % 2 ? 0.0006 : -0.0006), dt, i > 100 + 6 / dt, false);
             error += dt * (drift - clock.correction);
             Check(std::abs(clock.correction) <= 0.001, "bounded clock correction");
         }
@@ -250,11 +250,11 @@ static void TestDeviceClock()
         sample(48);
         Check(clock.estimated && std::abs(clock.drift - direction * 250e-6) < 1e-9,
             "drift sign and clock units with alternating block jitter");
-        clock.Update(0, 0.01, false);
+        clock.Update(0, 0.01, false, false);
         Check(clock.integral == 0, "freeze clock learning during recovery");
-        clock.Update(0, 0.01, true);
+        clock.Update(-direction * .002, 0.01, false, true);
         Check(direction * clock.integral > 0 && std::abs(clock.integral) <= 5.01e-9,
-            "bounded hardware influence");
+            "bounded hardware influence while ignoring a queue target change");
         for (unsigned i = 49; i <= 96; ++i) sample(i, 288);
         Check(!clock.estimated, "reject noisy observations");
         for (unsigned i = 97; i <= 144; ++i) sample(i);
@@ -263,7 +263,7 @@ static void TestDeviceClock()
         Check(!clock.estimated, "reject clock reversal");
         for (unsigned i = 144; i <= 191; ++i) sample(i);
         Check(clock.estimated, "recover after position reset");
-        for (int i = 0; i < 160; ++i) clock.Update(0, 0.01, true);
+        for (int i = 0; i < 160; ++i) clock.Update(0, 0.01, true, true);
         Check(!clock.estimated && clock.drift == 0, "stale clock fallback");
         clock.ObserveClocks(0, 0, 0, 0, false);
         Check(!clock.estimated && std::isfinite(clock.correction), "no hardware clock available");
@@ -307,7 +307,38 @@ static void TestEndpointFill()
     Check(wake(90300, 0, 0.020) == 540, "empty endpoint restores headroom gradually");
     Check(wake(90550, 60, 0.010, true, 2) == 540 && wake(90560, 58) == 540,
         "suspend growth during a short write and catch-up");
-    Check(wake(90570, 60) == 546, "resume growth after catch-up");
+    Check(wake(90570, 60) == 540 && !q.fill.Growing(), "restore the previous target exactly");
+    Check(wake(105039, 60) == 540 && wake(105040, 60) == 528, "retry a failed step after 15 seconds");
+    Check(wake(105050, 0) == 528 && wake(105060, 48) == 534 && wake(105310, 54) == 540,
+        "second failure restores the same level");
+    Check(wake(135049, 60)==540 && wake(135050, 60)==528, "double the retry delay after a repeat failure");
+
+    // A 10 ms endpoint with recurring 0.69 ms variation fits 11.25 ms.
+    // The final step needs a tighter distribution. Include a clock wrap.
+    configure(1056,480,48000);
+    q.InputReady(start);
+    uint32_t last=720;
+    for (unsigned t=10; t<=30000; t+=10) {
+        auto target=q.fill.target;
+        auto request=target-(last-480);
+        q.ObserveEndpoint(start+t,last-480,request,request,t%100==0?.01069:.010,false,true,480,.00016);
+        q.Adjust(start+t,false);
+        last=target;
+    }
+    Check(q.fill.target==540 && q.fill.ShortMinimum(480)==522, "allow safe steps despite bounded jitter");
+    for (unsigned t=30010; t<=35500; t+=10) wake(t,60);
+    Check(q.fill.target==528 && q.fill.ShortMinimum(480)==510, "allow the final step once stable");
+    for (unsigned t=35510; t<=42000; t+=10) wake(t,q.fill.target-480,t%100==0?.01069:.010);
+    Check(q.fill.target==540 && !q.fill.Growing(), "restore the previous level when sustained timing risk returns");
+
+    configure(1056,480,48000);
+    q.InputReady(start);
+    for (unsigned t=10; t<=30000; t+=10) {
+        auto request=q.fill.target-120;
+        q.ObserveEndpoint(start+t,120,request,request,.010,false,true,528,.00016);
+        q.Adjust(start+t,false);
+    }
+    Check(q.fill.target==600, "actual consumption and render cost limit reduction even at steady intervals");
 
     configure(1056, 480, 48000, false);
     q.InputReady(start);

@@ -10,7 +10,7 @@ Start with `BufferMilliseconds=0`, `PeriodMilliseconds=0` and `AdaptiveLatency=1
 - **Source reserve** includes FIR lookahead. At nominal 48 kHz the 81-tap clock correction filter needs 40 frames, or 0.83 ms. During startup the stream can briefly keep up to one extra period, capped at 10 ms, in case Windows immediately asks for more audio.
 - **Manual control** accepts `BufferMilliseconds` from 5 to 500 ms. This sets the adaptive ceiling or the fixed target for one engine period plus the source reserve, subject to a minimum safe reserve. Use `AdaptiveLatency=0` for a fixed target.
 
-## Adaptive latency in 1.35
+## Adaptive latency in 1.4
 
 The second successful volume setting on the same ASIO input starts a five-second stability check. Any volume value works. If the game skips this step or input volume control is disabled, the stream can start reducing its targets after 15 seconds of stable audio. This works independently of logging.
 

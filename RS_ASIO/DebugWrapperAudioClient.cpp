@@ -8,7 +8,7 @@
 #define DEBUG_PRINT_HR(hr) if(FAILED(hr)) RS_DEBUG_LOG << "  hr: " << HResultToStr(hr) << std::endl
 
 template<typename TBase>
-DebugWrapperAudioClient<TBase>::DebugWrapperAudioClient(TBase& realAudioClient, const std::wstring deviceId)
+DebugWrapperAudioClient<TBase>::DebugWrapperAudioClient(TBase& realAudioClient, const std::wstring& deviceId)
 	: m_RealAudioClient(realAudioClient)
 	, m_DeviceId(deviceId)
 {
@@ -18,16 +18,8 @@ DebugWrapperAudioClient<TBase>::DebugWrapperAudioClient(TBase& realAudioClient, 
 template<typename TBase>
 DebugWrapperAudioClient<TBase>::~DebugWrapperAudioClient()
 {
-	if (m_CaptureClient)
-	{
-		m_CaptureClient->Release();
-		m_CaptureClient = nullptr;
-	}
-	if (m_RenderClient)
-	{
-		m_RenderClient->Release();
-		m_RenderClient = nullptr;
-	}
+	m_CaptureClient.reset();
+	m_RenderClient.reset();
 	m_RealAudioClient.Release();
 }
 
@@ -79,7 +71,7 @@ HRESULT STDMETHODCALLTYPE DebugWrapperAudioClient<TBase>::GetBufferSize(UINT32 *
 	HRESULT hr = m_RealAudioClient.GetBufferSize(pNumBufferFrames);
 	DEBUG_PRINT_HR(hr);
 
-	if (SUCCEEDED(hr))
+	if (SUCCEEDED(hr) && pNumBufferFrames)
 	{
 		RS_DEBUG_LOG << "  *pNumBufferFrames: " << std::dec << *pNumBufferFrames << std::endl;
 	}
@@ -95,7 +87,7 @@ HRESULT STDMETHODCALLTYPE DebugWrapperAudioClient<TBase>::GetStreamLatency(REFER
 	HRESULT hr = m_RealAudioClient.GetStreamLatency(phnsLatency);
 	DEBUG_PRINT_HR(hr);
 
-	if (SUCCEEDED(hr))
+	if (SUCCEEDED(hr) && phnsLatency)
 	{
 		RS_DEBUG_LOG << "  latency: " << std::dec << (*phnsLatency / 10000.0) << "ms" << std::endl;
 	}
@@ -106,12 +98,7 @@ HRESULT STDMETHODCALLTYPE DebugWrapperAudioClient<TBase>::GetStreamLatency(REFER
 template<typename TBase>
 HRESULT STDMETHODCALLTYPE DebugWrapperAudioClient<TBase>::GetCurrentPadding(UINT32 *pNumPaddingFrames)
 {
-	//RS_DEBUG_LOG << this->GetDeviceId() << " " __FUNCTION__ << std::endl;
-
-	HRESULT hr = m_RealAudioClient.GetCurrentPadding(pNumPaddingFrames);
-	//RS_DEBUG_LOG << "  hr: " << HResultToStr(hr) << std::endl;
-
-	return hr;
+	return m_RealAudioClient.GetCurrentPadding(pNumPaddingFrames);
 }
 
 template<typename TBase>
@@ -119,16 +106,12 @@ HRESULT STDMETHODCALLTYPE DebugWrapperAudioClient<TBase>::IsFormatSupported(AUDC
 {
 	RS_DEBUG_LOG << this->GetDeviceId() << " " << __FUNCTION__ << " - ShareMode: " << ShareMode << std::endl;
 
-	if (!pFormat)
-		return E_POINTER;
+	if (ppClosestMatch) *ppClosestMatch = nullptr;
+	if (!pFormat) return E_POINTER;
 
 	HRESULT hr = m_RealAudioClient.IsFormatSupported(ShareMode, pFormat, ppClosestMatch);
 	DEBUG_PRINT_HR(hr);
 
-	/*if (FAILED(hr))
-	{
-		RS_DEBUG_LOG << (*pFormat);
-	}*/
 
 	return hr;
 }
@@ -199,57 +182,45 @@ HRESULT STDMETHODCALLTYPE DebugWrapperAudioClient<TBase>::SetEventHandle(HANDLE 
 	return hr;
 }
 
+template<class Wrapper, class Interface>
+static HRESULT GetWrappedService(IAudioClient& client, const std::wstring& id, ScopedInterface<Interface>& cache, void** out)
+{
+	if (!cache)
+	{
+		Interface* service = nullptr;
+		const HRESULT hr = client.GetService(__uuidof(Interface), reinterpret_cast<void**>(&service));
+		if (FAILED(hr)) return hr;
+		if (!service) return E_UNEXPECTED;
+		ScopedInterface<Interface> owner(service);
+		try { cache.reset(new Wrapper(*service, id)); }
+		catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
+	}
+	*out = RetainInterface(cache.get()).release();
+	return S_OK;
+}
+
 template<typename TBase>
 HRESULT STDMETHODCALLTYPE DebugWrapperAudioClient<TBase>::GetService(REFIID riid, void **ppv)
 {
 	if (!ppv) return E_POINTER;
 	*ppv = nullptr;
 	RS_DEBUG_LOG << this->GetDeviceId() << " " << __FUNCTION__ << " - riid: " << riid << std::endl;
-
-	if (riid == __uuidof(IAudioCaptureClient))
+	HRESULT hr;
+	if (riid == __uuidof(IAudioCaptureClient) || riid == __uuidof(IAudioRenderClient))
 	{
-		if (m_CaptureClient)
-		{
-			m_CaptureClient->AddRef();
-			*ppv = m_CaptureClient;
-			return S_OK;
-		}
+		std::lock_guard<std::mutex> lock(m_ServiceMutex);
+		hr = riid == __uuidof(IAudioCaptureClient)
+			? GetWrappedService<DebugWrapperCaptureClient>(m_RealAudioClient, m_DeviceId, m_CaptureClient, ppv)
+			: GetWrappedService<DebugWrapperRenderClient>(m_RealAudioClient, m_DeviceId, m_RenderClient, ppv);
 	}
-	else if (riid == __uuidof(IAudioRenderClient))
-	{
-		if (m_RenderClient)
-		{
-			m_RenderClient->AddRef();
-			*ppv = m_RenderClient;
-			return S_OK;
-		}
-	}
-
-	HRESULT hr = m_RealAudioClient.GetService(riid, ppv);
+	else
+		hr = m_RealAudioClient.GetService(riid, ppv);
 	DEBUG_PRINT_HR(hr);
-	if (SUCCEEDED(hr))
-	{
-		if (riid == __uuidof(IAudioCaptureClient))
-		{
-			m_CaptureClient = new DebugWrapperCaptureClient( *(*(IAudioCaptureClient**)ppv), m_DeviceId);
-			(*(IAudioCaptureClient**)ppv)->Release();
-			m_CaptureClient->AddRef();
-			*ppv = m_CaptureClient;
-		}
-		else if (riid == __uuidof(IAudioRenderClient))
-		{
-			m_RenderClient = new DebugWrapperRenderClient(*(*(IAudioRenderClient**)ppv), m_DeviceId);
-			(*(IAudioRenderClient**)ppv)->Release();
-			m_RenderClient->AddRef();
-			*ppv = m_RenderClient;
-		}
-	}
-
 	return hr;
 }
 
 template<typename TBase>
-const std::wstring DebugWrapperAudioClient<TBase>::GetDeviceId() const
+const std::wstring& DebugWrapperAudioClient<TBase>::GetDeviceId() const
 {
 	return m_DeviceId;
 }
@@ -263,7 +234,7 @@ template class DebugWrapperAudioClient<IAudioClient3>;
 //-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
 template<typename TBase>
-DebugWrapperAudioClient2<TBase>::DebugWrapperAudioClient2(TBase& realAudioClient, const std::wstring deviceId)
+DebugWrapperAudioClient2<TBase>::DebugWrapperAudioClient2(TBase& realAudioClient, const std::wstring& deviceId)
 	: DebugWrapperAudioClient<TBase>(realAudioClient, deviceId)
 {
 }
@@ -336,7 +307,7 @@ template class DebugWrapperAudioClient2<IAudioClient3>;
 
 //-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
-DebugWrapperAudioClient3::DebugWrapperAudioClient3(IAudioClient3& realAudioClient, const std::wstring deviceId)
+DebugWrapperAudioClient3::DebugWrapperAudioClient3(IAudioClient3& realAudioClient, const std::wstring& deviceId)
 	: DebugWrapperAudioClient2(realAudioClient, deviceId)
 {
 }

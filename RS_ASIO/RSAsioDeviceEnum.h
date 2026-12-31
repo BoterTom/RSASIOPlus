@@ -65,10 +65,10 @@ struct RSConfig
 class RSAsioDeviceEnum : public RSBaseDeviceEnum
 {
 public:
-	void SetConfig(const RSAsioConfig& config);
+	void SetConfig(const RSAsioConfig& config, bool enableOutputs, bool enableInputs);
 
 protected:
-	virtual void UpdateAvailableDevices() override;
+	HRESULT UpdateAvailableDevices(Devices& next) override;
 
 	RSAsioConfig m_Config;
 };

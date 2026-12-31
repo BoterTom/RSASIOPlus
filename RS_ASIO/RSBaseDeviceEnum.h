@@ -1,15 +1,15 @@
 #pragma once
 
 #include "RSDeviceCollection.h"
-#include "ComBaseUnknown.h"
+#include <mutex>
 
 class RSBaseDeviceEnum : public ComBaseUnknown<IMMDeviceEnumerator>
 {
 public:
-	RSBaseDeviceEnum();
+	RSBaseDeviceEnum() = default;
 	RSBaseDeviceEnum(const RSBaseDeviceEnum&) = delete;
 	RSBaseDeviceEnum(RSBaseDeviceEnum&&) = delete;
-	virtual ~RSBaseDeviceEnum();
+	~RSBaseDeviceEnum() override = default;
 
 	virtual HRESULT STDMETHODCALLTYPE EnumAudioEndpoints(EDataFlow dataFlow, DWORD dwStateMask, IMMDeviceCollection **ppDevices) override;
 	virtual HRESULT STDMETHODCALLTYPE GetDefaultAudioEndpoint(EDataFlow dataFlow, ERole role, IMMDevice **ppEndpoint) override;
@@ -17,16 +17,26 @@ public:
 	virtual HRESULT STDMETHODCALLTYPE RegisterEndpointNotificationCallback(IMMNotificationClient *pClient) override;
 	virtual HRESULT STDMETHODCALLTYPE UnregisterEndpointNotificationCallback(IMMNotificationClient *pClient) override;
 
-	void AddDeviceEnumerator(IMMDeviceEnumerator* enumerator);
-
 protected:
-	virtual void UpdateAvailableDevices() = 0;
-	virtual void ClearAll();
+	struct Endpoints
+	{
+		RSDeviceCollection devices;
+		std::array<ScopedInterface<IMMDevice>, ERole_enum_count> defaults;
+		using Wrap = IMMDevice* (*)(IMMDevice&);
+		HRESULT Append(IMMDeviceEnumerator& enumerator, EDataFlow flow, Wrap wrap = nullptr);
+	};
 
-	bool m_DeviceListNeedsUpdate = false;
+	struct Devices
+	{
+		Endpoints render, capture;
+	};
 
-	RSDeviceCollection m_RenderDevices;
-	RSDeviceCollection m_CaptureDevices;
-	std::array<IMMDevice*, ERole_enum_count> m_DefaultRenderDevices;
-	std::array<IMMDevice*, ERole_enum_count> m_DefaultCaptureDevices;
+	virtual HRESULT UpdateAvailableDevices(Devices& next) = 0;
+	// Configuration is finalized before the enumerator is handed to the game.
+	bool m_DeviceListNeedsUpdate = true;
+
+private:
+	HRESULT EnsureDevices();
+	std::mutex m_RefreshMutex;
+	std::unique_ptr<Devices> m_Devices;
 };

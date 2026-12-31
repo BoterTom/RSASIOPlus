@@ -14,7 +14,7 @@ static void TestDirectRoutes()
     const float edges[] = { NAN, INFINITY, -INFINITY, -1.f, 1.f, 0.f, -0.f,
         0x1p-32f, -0x1p-32f, 0x1.fffffep-33f, -0x1.fffffep-33f, 0x1.fffffep-1f, 1.5f, -2.f };
     for (unsigned n=8; n<=257; ++n)
-    for (float gain : {0.f,0.17f,0.5f,1.f,2.f})
+    for (float gain : {0.f,0x1p-100f,0.17f,0.5f,1.f,2.f})
     {
         std::vector<float> input(n*2), copy(n*2), left(n), right(n), captured(n);
         std::vector<int> l(n), r(n);
@@ -42,10 +42,69 @@ static void TestDirectRoutes()
     std::cout<<"AVX2 stereo, mono, PCM ties and tails passed\n";
 }
 
+static void TestPcmAlignment()
+{
+    using namespace AudioProcessing;
+    // Compare fused SSE2 with integer quantization and the gain/ramp fallback.
+    {
+        std::mt19937 rng(14);
+        int32_t samples[1031] = {INT32_MIN, INT32_MAX, -32768, 32768, -32767, 32767, -32769, 32769};
+        for (int i=8; i<1031; ++i) samples[i]=int32_t(rng());
+        for (float gain : {0.f, .17f, .5f, 1.f, 1.5f, 10.f}) {
+            int16_t pcm[1031];
+            CapturePcm16((BYTE*)samples, (BYTE*)pcm, 1031, gain);
+            for (int i=0; i<1031; ++i) {
+                const double scaled = gain==1.f ? double(samples[i])/65536. :
+                    double(float(samples[i])*0x1p-31f*gain)*32768.;
+                CHECK(pcm[i]==std::clamp(std::round(scaled),-32768.,32767.));
+            }
+        }
+    }
+    const ASIOSampleType aligned[] = {ASIOSTInt32LSB16, ASIOSTInt32LSB18, ASIOSTInt32LSB20, ASIOSTInt32LSB24};
+    const unsigned bits[] = {16, 18, 20, 24};
+    for (unsigned k = 0; k < std::size(aligned); ++k)
+    {
+        const auto format = aligned[k];
+        const int scale = 1 << (bits[k] - 1);
+        const float src[] = {-1.5f, -.5f, -.5f/scale, 0.f, .5f/scale, .5f, 1.f, NAN, INFINITY};
+        const int32_t expected[] = {-scale, -scale/2, -1, 0, 1, scale/2, scale-1, 0, 0};
+        constexpr DWORD n = DWORD(std::size(src));
+        int32_t pcm[n], wave[n];
+        float decoded[n];
+        CHECK(GetAsioSampleTypeNumBytes(format) == 4);
+        CHECK(CopyConvertFormat((BYTE*)src, ASIOSTFloat32LSB, 4, n, (BYTE*)pcm, format, 4));
+        CHECK(!memcmp(expected, pcm, sizeof(pcm)));
+        CHECK(CopyConvertFormat((BYTE*)pcm, format, 4, n, (BYTE*)decoded, ASIOSTFloat32LSB, 4));
+        CopyToValidPcm((BYTE*)pcm, format, 4, n, (BYTE*)wave, 4, 4, WORD(bits[k]));
+        for (unsigned i = 0; i < n; ++i)
+        {
+            CHECK(decoded[i] == float(expected[i]) / scale);
+            CHECK(uint32_t(wave[i]) == (uint32_t(expected[i]) << (32 - bits[k])));
+        }
+        CHECK(CopyConvertFormat((BYTE*)wave, ASIOSTInt32LSB, 4, n, (BYTE*)pcm, format, 4));
+        CHECK(!memcmp(expected, pcm, sizeof(pcm)));
+        CHECK(!CopyConvertFormat((BYTE*)pcm, format, 3, n, (BYTE*)decoded, ASIOSTFloat32LSB, 4));
+    }
+    // At 20 valid bits in a 24-bit container, rounding 7.75 to 8 first
+    // would give 16 rather than 0. Leave the other channel untouched.
+    const double values[] = {7.75, 8., -7.75, -8., 8388608., -8388608.};
+    const uint32_t expected[] = {0, 16, 0, 0xfffff0, 0x7ffff0, 0x800000};
+    double source[6];
+    uint32_t result[6];
+    for (int i = 0; i < 6; ++i) source[i] = values[i] / 8388608.;
+    memset(result, 0xad, sizeof(result));
+    CopyToValidPcm((BYTE*)source, ASIOSTFloat64LSB, 8, 6, (BYTE*)result, 4, 3, 20);
+    for (int i = 0; i < 6; ++i) CHECK(result[i] == (0xad000000u | expected[i]));
+    CHECK(!GetConverter(ASIOSTInt16MSB, ASIOSTFloat32LSB));
+    CHECK(!GetConverter(ASIOSTInt32LSB, ASIOSampleType(21)));
+    CHECK(!GetConverter(ASIOSampleType(-1), ASIOSTInt32LSB24));
+}
+
 int main()
 {
     using namespace AudioProcessing;
     TestDirectRoutes();
+    TestPcmAlignment();
     for (WORD bytes : {2,3,4,8})
     for (DWORD frames : {1,3,4,7,64,129}) {
         std::vector<BYTE> data(2*bytes*frames+1,0xad);
@@ -57,6 +116,7 @@ int main()
                 CHECK(data[2*i*bytes+j]==BYTE(17*(i*bytes+j%bytes)));
     }
     CHECK(DurationToAudioFrames(AudioFramesToDuration(64,48000),48000)==64);
+    CHECK(RefTimeToMilisecs(13333)==1.3333);
     int32_t wide[]={INT32_MAX,INT32_MIN,32767,32768,-32768,-32769};
     float converted[6];
     const auto from32 = GetConverter(ASIOSTInt32LSB,ASIOSTFloat32LSB);
@@ -72,7 +132,7 @@ int main()
     CHECK(CopyConvertFormat((BYTE*)wide,ASIOSTInt32LSB,4,6,(BYTE*)shortPcm,ASIOSTInt16LSB,2));
     const int16_t expected[]={32767,-32768,0,1,-1,-1};
     CHECK(!memcmp(expected,shortPcm,sizeof(expected)));
-    RoundValidBits((BYTE*)wide,6,4,16);
+    CopyToValidPcm((BYTE*)wide, ASIOSTInt32LSB, 4, 6, (BYTE*)wide, 4, 4, 16);
     for (int i=0;i<6;++i) CHECK(wide[i]==expected[i]*65536);
     unsigned remaining=0;
     float block[128],level=0;
@@ -80,6 +140,14 @@ int main()
     Ramp(block,32,1,level,remaining,48000);
     Ramp(block+64,32,1,level,remaining,48000);
     for (int i=0;i<64;++i) CHECK(std::abs(block[2*i]-(std::min)(1.f,(i+1)/48.f))<1.e-6f);
+    for (unsigned size : {16u,32u}) {
+        float mono[65], gain=0.f;
+        std::fill_n(mono,65,1.f);
+        for (unsigned offset=0; offset<64; offset+=size)
+            Ramp(mono+offset,size,1.f,gain,remaining,48000,true);
+        CHECK(gain==1.f && !remaining && mono[64]==1.f);
+        for (int j=0;j<64;++j) CHECK(std::abs(mono[j]-block[2*j])<1.e-6f);
+    }
     unsigned char packed[15]{};
     float decoded[5];
     for (int i=0;i<5;++i) memcpy(packed+i*3,((BYTE*)&wide[i])+1,3);
@@ -88,7 +156,8 @@ int main()
     for (int v = -32768; v <= 32767; ++v)
     {
         int16_t in = (int16_t)v, out = 0;
-        for (auto format : {ASIOSTInt24LSB, ASIOSTInt32LSB, ASIOSTFloat32LSB, ASIOSTFloat64LSB})
+        for (auto format : {ASIOSTInt24LSB, ASIOSTInt32LSB, ASIOSTFloat32LSB, ASIOSTFloat64LSB,
+                            ASIOSTInt32LSB16, ASIOSTInt32LSB18, ASIOSTInt32LSB20, ASIOSTInt32LSB24})
         {
             BYTE b[8];
             memset(b, 0xff, sizeof b);
@@ -104,12 +173,12 @@ int main()
     ToFloatStereo((BYTE*)data, ASIOSTInt16LSB, 2, 5, mix);
     for (int i=0; i<10; ++i) CHECK(mix[i] == data[i] / 32768.f);
     float gain = -1;
-    ScaleStereo(mix, 5, 2, gain);
+    Ramp(mix, 5, 2, gain, remaining, 5000);
     CHECK(gain == 2);
     CHECK(CopyConvertFormat((BYTE*)mix, ASIOSTFloat32LSB,4,10,(BYTE*)data, ASIOSTInt16LSB,2));
     CHECK(data[0] == -32768 && data[1] == 32767 && data[2] == 100 && data[9] == -8);
     std::fill_n(mix,10,1.f);
-    ScaleStereo(mix, 5, 0, gain);
+    Ramp(mix, 5, 0, gain, remaining, 5000);
     for (int i=0; i<10; ++i) CHECK(std::abs(mix[i] - (4-i/2)*0.4f) < 1e-6f);
     float invalid[] = {NAN, INFINITY, -INFINITY, 1.5f};
     ToFloatStereo((BYTE*)invalid, ASIOSTFloat32LSB, 1, 4, mix);

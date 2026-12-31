@@ -65,7 +65,7 @@ static void CheckCaptureSkips(unsigned in, unsigned out)
     CHECK(bridge.Append(nullptr,128));
     uint32_t consumed=0;
     const auto n=bridge.Produce(y,256,consumed);
-    for (unsigned i=0; i<2*n; ++i) CHECK(y[i]==0.f);
+    for (unsigned i=0; i<n; ++i) CHECK(y[i]==0.f);
 }
 
 static void CheckImpulse(unsigned in, unsigned out, unsigned delay)
@@ -75,9 +75,9 @@ static void CheckImpulse(unsigned in, unsigned out, unsigned delay)
     constexpr unsigned block = 65, impulse = block-1;
     const unsigned expected = ((impulse+delay)*out + in/2)/in;
     float x[2*block]{}, y[2*block*4];
-    x[2*impulse] = 1.f;
-    x[2*impulse+1] = -1.f;
     for (bool mono : {false,true}) {
+        x[(mono ? 1 : 2)*impulse] = 1.f;
+        x[2*impulse+1] = -1.f;
         RateBridge bridge(in,out,block,mono);
         CHECK(bridge.Delay()==delay);
         unsigned frame=0, peak=0;
@@ -88,8 +88,8 @@ static void CheckImpulse(unsigned in, unsigned out, unsigned delay)
             const auto n=bridge.Produce(y,block*4,consumed);
             CHECK(consumed==block);
             for (unsigned i=0; i<n; ++i,++frame) {
-                const float l=y[2*i], r=y[2*i+1];
-                CHECK(std::isfinite(l) && r==(mono ? l : -l));
+                const float l=y[(mono ? 1 : 2)*i];
+                CHECK(std::isfinite(l) && (mono || y[2*i+1]==-l));
                 if (std::abs(l)>std::abs(level)) { level=l; peak=frame; }
             }
         }

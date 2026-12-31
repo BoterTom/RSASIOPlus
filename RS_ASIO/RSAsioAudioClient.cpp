@@ -78,6 +78,11 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 	std::lock_guard<std::mutex> g(m_controlMutex);
 
 	const bool useEventCallback = StreamFlags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+	if (!pFormat) return E_POINTER;
+	if (m_IsInitialized) return AUDCLNT_E_ALREADY_INITIALIZED;
+	if (useEventCallback && hnsBufferDuration != hnsPeriodicity)
+		return AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL;
+	if (!m_AsioSharedHost.IsValid()) return AUDCLNT_E_DEVICE_INVALIDATED;
 
 	static std::atomic<bool> first{true};
 	if (first.exchange(false))
@@ -88,20 +93,8 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 		}
 	}
 
-	if (!pFormat)
-		return E_POINTER;
-
-	if (m_IsInitialized)
-		return AUDCLNT_E_ALREADY_INITIALIZED;
-
-	if (useEventCallback && hnsBufferDuration != hnsPeriodicity)
-		return AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL;
-
-	if (!m_AsioSharedHost.IsValid())
-		return AUDCLNT_E_DEVICE_INVALIDATED;
-
-	if (FAILED(IsFormatSupported(ShareMode, pFormat, nullptr)))
-		return AUDCLNT_E_UNSUPPORTED_FORMAT;
+	const HRESULT supported = IsFormatSupported(ShareMode, pFormat, nullptr);
+	if (FAILED(supported)) return supported;
 
 	const bool isFloat = pFormat->wFormatTag == WAVE_FORMAT_IEEE_FLOAT || (pFormat->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
 		reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(pFormat)->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
@@ -116,6 +109,7 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 	m_validBits = 0;
 	if (!isFloat && pFormat->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
 		m_validBits = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(pFormat)->Samples.wValidBitsPerSample;
+	if (m_validBits == pFormat->wBitsPerSample) m_validBits = 0;
     auto lifecycle=m_AsioSharedHost.LockSetup();
     struct SetupGuard {
         AsioSharedHost& host;
@@ -123,7 +117,7 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
         ~SetupGuard() { if (rollback) host.Reset(); }
     } setup{m_AsioSharedHost,!m_AsioSharedHost.IsSetup()};
     if (m_AsioSharedHost.SetSamplerate(pFormat->nSamplesPerSec) != ASE_OK)
-		return E_FAIL;
+		return m_AsioSharedHost.IsValid() ? E_FAIL : AUDCLNT_E_DEVICE_INVALIDATED;
 
 	const DWORD asioSampleRate = m_AsioSharedHost.GetAsioSampleRate() ? m_AsioSharedHost.GetAsioSampleRate() : pFormat->nSamplesPerSec;
 
@@ -132,9 +126,13 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 
 	// calculate buffer duration (in ASIO frames)
 	DWORD bufferDurationFrames = (DWORD)DurationToAudioFrames(hnsBufferDuration, asioSampleRate);
-	switch (m_AsioDevice.GetConfig().bufferSizeMode)
+	const auto mode = m_AsioDevice.GetConfig().bufferSizeMode;
+	const bool sharedSize = mode == RSAsioDevice::BufferSizeMode_Host && m_AsioSharedHost.IsSetup();
+	switch (mode)
 	{
 		case RSAsioDevice::BufferSizeMode_Host:
+			// All clients of one ASIO driver share its negotiated callback size.
+			if (sharedSize) bufferDurationFrames = m_AsioSharedHost.GetBufferNumFrames();
 			break;
 		case RSAsioDevice::BufferSizeMode_Driver:
 			if (!m_AsioSharedHost.GetPreferredBufferSize(bufferDurationFrames))
@@ -152,7 +150,7 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 	}
 
 	// clamp the buffer size to device limits if we're not using the preferred size from the driver
-	if (m_AsioDevice.GetConfig().bufferSizeMode != RSAsioDevice::BufferSizeMode_Driver)
+	if (!sharedSize && mode != RSAsioDevice::BufferSizeMode_Driver)
 	{
 		if (!m_AsioSharedHost.ClampBufferSizeToLimits(bufferDurationFrames))
 		{
@@ -165,23 +163,21 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 		return AUDCLNT_E_UNSUPPORTED_FORMAT;
 	const REFERENCE_TIME actualBufferDuration = AudioFramesToDuration(bufferDurationFrames, asioSampleRate);
 	RS_INFO << std::dec << m_AsioDevice.GetIdRef() << " " << __FUNCTION__ << " - actual buffer duration: " << (1000.0 * bufferDurationFrames / asioSampleRate) << "ms (" << std::dec << bufferDurationFrames << " ASIO frames)" << std::endl;
-	if (!m_AsioDevice.GetConfig().isOutput && actualBufferDuration > MilisecsToRefTime(4))
+	if (!m_AsioDevice.GetConfig().isOutput && actualBufferDuration > MilisecsToRefTime(4) && rslog::Enabled())
 	{
-		DWORD recommendedFrames = 64;
-		while (recommendedFrames * 2 <= (DWORD)std::lround((double)asioSampleRate * 0.0032))
-		{
-			recommendedFrames *= 2;
-		}
-		RS_INFO << std::dec << m_AsioDevice.GetIdRef() << " " << __FUNCTION__
-			<< " - WARNING: ASIO input buffer size (" << bufferDurationFrames << " frames / "
-			<< RefTimeToMilisecs(actualBufferDuration) << "ms at " << asioSampleRate
-			<< "Hz) exceeds Rocksmith's ~3ms capture window and may cause pitch/fret tracking errors on low strings. "
-			<< "Recommended ASIO buffer size for " << asioSampleRate << "Hz is " << recommendedFrames << " samples." << std::endl;
+		const DWORD target = DWORD(std::lround(asioSampleRate * 0.0032));
+		DWORD suggested = target;
+		const bool supported = m_AsioSharedHost.GetRecommendedBufferSize(suggested) && suggested <= target;
+		RS_INFO << m_AsioDevice.GetIdRef() << " - WARNING: ASIO input buffer (" << bufferDurationFrames
+			<< " frames / " << RefTimeToMilisecs(actualBufferDuration) << " ms at " << asioSampleRate
+			<< " Hz) exceeds Rocksmith's ~3 ms capture window and may affect note detection."
+			<< (supported ? " Try " + std::to_string(suggested) + " frames." : " Check the driver's buffer settings.") << std::endl;
 	}
 
 	// setup ASIO streaming
     try {
-        if (m_AsioSharedHost.Setup(*pFormat,bufferDurationFrames)!=ASE_OK) return E_FAIL;
+        if (m_AsioSharedHost.Setup(*pFormat,bufferDurationFrames)!=ASE_OK)
+            return m_AsioSharedHost.IsValid() ? E_FAIL : AUDCLNT_E_DEVICE_INVALIDATED;
     } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
 
 	memset(&m_WaveFormat, 0, sizeof(m_WaveFormat));
@@ -243,13 +239,16 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 		}
 
 		const auto maxFrames = (std::max)(numFrames, asioNumFrames);
-		m_mix.resize(2 * maxFrames);
 		const bool output = m_AsioDevice.GetConfig().isOutput;
+		const bool monoInput = !output && (pFormat->nChannels == 1 || m_duplicateMono);
+		const auto mixSamples = (monoInput ? 1 : 2) * maxFrames;
+		m_mix.resize(mixSamples);
+		if (!output) m_captureConvert = AudioProcessing::GetConverter(ASIOSTFloat32LSB, m_gameSampleType);
 		if (resample)
 		{
-			m_converted.resize(2 * maxFrames);
+			m_converted.resize(mixSamples);
 			m_bridge = std::make_unique<RateBridge>(output ? pFormat->nSamplesPerSec : m_AsioSampleRate,
-				output ? m_AsioSampleRate : pFormat->nSamplesPerSec, maxFrames,!output && pFormat->nChannels==1);
+				output ? m_AsioSampleRate : pFormat->nSamplesPerSec, maxFrames,monoInput);
 		}
         if (m_debug) {
             const auto latency=m_AsioSharedHost.SetupLatency(output);
@@ -270,9 +269,15 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 			(m_routes[0].type == ASIOSTFloat32LSB || m_routes[0].type == ASIOSTInt32LSB) &&
 			(output ? pFormat->nChannels == 2 && m_routes.size() == 2 && m_routes[0].mix == 0 &&
 				m_routes[1].mix == 1 && m_routes[0].type == m_routes[1].type :
-				pFormat->nChannels == 1 && m_routes.size() == 1) && SupportsAvx2();
+				monoInput) && SupportsAvx2();
 		m_avxRender = output && avxRoute;
-		m_fastFloat = avxRoute && !resample && m_gameSampleType == ASIOSTFloat32LSB;
+		m_directPath = DirectPath::Generic;
+		if (!resample && avxRoute && m_gameSampleType == ASIOSTFloat32LSB)
+			m_directPath = DirectPath::FloatAvx2;
+		else if (!resample && monoInput && !m_validBits && asioNumFrames >= 4 &&
+			m_gameSampleType == ASIOSTInt16LSB && m_routes[0].type == ASIOSTInt32LSB)
+			m_directPath = DirectPath::Pcm16Sse2;
+		if (m_debug) LogRoutes(output, resample, monoInput);
 		m_seenSync = m_AsioSharedHost.SyncGeneration();
 		if (output) m_RenderClient = new RSAsioAudioRenderClient(*this);
 		else m_CaptureClient = new RSAsioAudioCaptureClient(*this);
@@ -290,6 +295,9 @@ HRESULT RSAsioAudioClient::Initialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamF
 	{
 		if (m_RenderClient) { m_RenderClient->Release(); m_RenderClient = nullptr; }
 		if (m_CaptureClient) { m_CaptureClient->Release(); m_CaptureClient = nullptr; }
+		m_StreamOutput.reset();
+		m_submitTime.reset();
+		m_bridge.reset();
 		return E_OUTOFMEMORY;
 	}
 
@@ -508,7 +516,7 @@ HRESULT RSAsioAudioClient::Start()
 		m_AsioSharedHost.DrainCallbacks();
 		if (m_StreamOutput)
 			m_StreamOutput->Stop();
-		return E_FAIL;
+		return m_AsioSharedHost.IsValid() ? E_FAIL : AUDCLNT_E_DEVICE_INVALIDATED;
 	}
 
 	return S_OK;
@@ -522,7 +530,7 @@ HRESULT RSAsioAudioClient::Stop()
 		return AUDCLNT_E_NOT_INITIALIZED;
 
 	if (!m_IsStarted) return S_FALSE;
-	m_AsioSharedHost.Stop();
+	const auto stopResult = m_AsioSharedHost.Stop();
 
 	// Other endpoints can keep the driver alive. Wait only on the control
 	// thread before allowing the caller to close the event or reset buffers.
@@ -540,7 +548,7 @@ HRESULT RSAsioAudioClient::Stop()
 	if (m_debug && m_CaptureClient)
 		RS_INFO << "ASIO capture: unread packets replaced " << m_replacedPackets << std::endl;
 
-	return S_OK;
+	return stopResult == ASE_OK ? S_OK : AUDCLNT_E_DEVICE_INVALIDATED;
 }
 
 HRESULT RSAsioAudioClient::Reset()
@@ -552,6 +560,9 @@ HRESULT RSAsioAudioClient::Reset()
 
 	if (m_IsStarted)
 		return AUDCLNT_E_NOT_STOPPED;
+
+	if (!m_AsioSharedHost.IsValid())
+		return AUDCLNT_E_DEVICE_INVALIDATED;
 
 	if ((m_RenderClient && m_RenderClient->HasOutstandingBuffer()) ||
 		(m_CaptureClient && m_CaptureClient->HasOutstandingBuffer())) return AUDCLNT_E_BUFFER_OPERATION_PENDING;
@@ -591,6 +602,7 @@ HRESULT RSAsioAudioClient::GetService(REFIID riid, void **ppv)
 {
 	if (!ppv) return E_POINTER;
 	*ppv = nullptr;
+	if (!m_AsioSharedHost.IsValid()) return AUDCLNT_E_DEVICE_INVALIDATED;
 	if (riid == __uuidof(IAudioRenderClient))
 	{
 		if (m_RenderClient)
@@ -648,6 +660,7 @@ HRESULT RSAsioAudioClient::GetSharedModeEnginePeriod(const WAVEFORMATEX *pFormat
 
 HRESULT RSAsioAudioClient::GetCurrentSharedModeEnginePeriod(WAVEFORMATEX **ppFormat, UINT32 *pCurrentPeriodInFrames)
 {
+	if (ppFormat) *ppFormat = nullptr;
 	if (!ppFormat || !pCurrentPeriodInFrames)
 		return E_POINTER;
 
@@ -690,7 +703,9 @@ void RSAsioAudioClient::CommitStreamMix(bool prepared,float gain)
 void RSAsioAudioClient::SubmitBuffer(bool silent)
 {
 	const auto start=m_submitTime?AudioTiming::Now():0;
-    if (silent) memset(m_buffers[m_back].data(), 0, m_buffers[m_back].size());
+    // Direct ASIO clears its own outputs. Only readers of the game buffer need zeros.
+    if (silent && (m_StreamOutput || m_bridge))
+        memset(m_buffers[m_back].data(), 0, m_buffers[m_back].size());
     // The outstanding render buffer belongs to the game until the swap.
     // Serialize with Start/Stop, but leave the callback mutex free during conversion.
     std::lock_guard<std::mutex> control(m_controlMutex);
@@ -725,12 +740,14 @@ bool RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx,unsigned syncGenerat
         m_firstFrameQpc=0;
         if (latency>=0) {
             const auto stamp=AudioTiming::Now();
-            if (m_bridge || latency!=m_cachedLatency) {
-                m_cachedLatency=latency;
-                // The next output can fall partway into the incoming ASIO block.
-                double delay=latency;
-                if (m_bridge) delay+=m_bridge->Delay()-m_bridge->NextInputOffset();
-                m_captureTicks=uint64_t(delay*m_ticksPerFrame+.5);
+            if (latency != m_cachedLatency) {
+                m_cachedLatency = latency;
+                m_captureDelay = (double(latency) + (m_bridge ? m_bridge->Delay() : 0)) * m_ticksPerFrame;
+                m_captureTicks = uint64_t(m_captureDelay + .5);
+            }
+            if (m_bridge) {
+                const double ticks = m_captureDelay - m_bridge->NextInputOffset() * m_ticksPerFrame;
+                m_captureTicks = ticks > 0. ? uint64_t(ticks + .5) : 0;
             }
             if (stamp>m_captureTicks) m_firstFrameQpc=stamp-m_captureTicks;
         }
@@ -759,7 +776,8 @@ bool RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx,unsigned syncGenerat
         m_gainFrames=m_streamGainFrames;
     }
     // Volume transitions retain the existing sample-by-sample ramp.
-    const bool direct = m_fastFloat && !reuse && std::isfinite(gain) && (m_previousGain < 0 || m_previousGain == gain);
+    const bool direct = m_directPath != DirectPath::Generic && !reuse && std::isfinite(gain) &&
+        (m_previousGain < 0 || m_previousGain == gain);
 
     if (m_RenderClient)
     {
@@ -831,55 +849,62 @@ bool RSAsioAudioClient::OnAsioBufferSwitch(unsigned buffIdx,unsigned syncGenerat
         }
 
     }
-    else if (direct)
-    {
-        const auto& ch = m_routes[0];
-        CaptureAvx2(ch.buffer->buffers[buffIdx], (float*)m_buffers[m_front].data(), frames, gain,
-            ch.type == ASIOSTInt32LSB);
-        m_previousGain = gain;
-        m_frontBufferFrames = frames;
-        signal = m_CaptureClient->NotifyNewBuffer();
-    }
     else
     {
-        const bool process = m_bridge || gain != 1.f || (m_previousGain >= 0 && m_previousGain != gain);
+        BYTE* const packet = m_buffers[m_front].data();
         m_frontBufferFrames = frames;
-        BYTE* dst = process ? reinterpret_cast<BYTE*>(mix) : m_buffers[m_front].data();
-        const WORD bytes = process ? sizeof(float) : m_gameSampleBytes;
-        if (m_duplicateMono) {
-            const auto& ch = m_routes.front();
-            (process ? ch.scaled : ch.raw)((const BYTE*)ch.buffer->buffers[buffIdx], ch.bytes, dst, bytes, frames);
-            AudioProcessing::ExpandMono(dst, bytes, frames);
-        } else {
-            const WORD stride = process ? 2 * sizeof(float) : fmt.nBlockAlign;
-            if (m_routes.size() < fmt.nChannels) memset(dst, 0, size_t(frames) * stride);
-            for (const auto& ch : m_routes)
-                (process ? ch.scaled : ch.raw)((const BYTE*)ch.buffer->buffers[buffIdx], ch.bytes,
-                    dst + ch.mix * bytes, stride, frames);
-        }
-        if (process)
+        if (direct)
         {
-            if (fmt.nChannels == 1 && !m_bridge)
-                for (DWORD i=0; i<frames; ++i) mix[2*i+1] = mix[2*i];
-            float* captured = mix;
-            if (m_bridge)
-            {
-                if (!m_bridge->Append(mix,frames)) {
-                    m_CaptureClient->Skip(m_bridge->SkipInput(0));
-                    if (!m_bridge->Append(mix,frames)) return false;
-                }
-                uint32_t consumed;
-                captured = m_converted.data();
-                m_frontBufferFrames = m_bridge->Produce(captured, m_bufferNumFrames, consumed);
-            }
-            AudioProcessing::Ramp(captured,m_frontBufferFrames,gain,m_previousGain,m_gainFrames,fmt.nSamplesPerSec);
-            AudioProcessing::CopyConvertFormat((BYTE*)captured, ASIOSTFloat32LSB,
-                fmt.nChannels == 1 ? 2*sizeof(float) : sizeof(float), m_frontBufferFrames * fmt.nChannels,
-                m_buffers[m_front].data(), m_gameSampleType, m_gameSampleBytes);
+            const auto& ch = m_routes.front();
+            const auto* src = static_cast<const BYTE*>(ch.buffer->buffers[buffIdx]);
+            if (m_directPath == DirectPath::Pcm16Sse2)
+                AudioProcessing::CapturePcm16(src, packet, frames, gain);
+            else
+                CaptureAvx2(src, reinterpret_cast<float*>(packet), frames, gain, ch.type == ASIOSTInt32LSB);
+            m_previousGain = gain;
         }
-        else m_previousGain = gain;
-        if (m_validBits && m_validBits<fmt.wBitsPerSample)
-            AudioProcessing::RoundValidBits(m_buffers[m_front].data(),m_frontBufferFrames*fmt.nChannels,m_gameSampleBytes,m_validBits);
+        else
+        {
+            const bool process = m_bridge || gain != 1.f || (m_previousGain >= 0 && m_previousGain != gain);
+            const WORD channels = m_duplicateMono ? 1 : fmt.nChannels;
+            const WORD bytes = process ? sizeof(float) : m_gameSampleBytes;
+            const WORD stride = channels * bytes;
+            BYTE* const dst = process ? reinterpret_cast<BYTE*>(mix) : packet;
+            if (m_routes.size() < channels) memset(dst, 0, size_t(frames) * stride);
+            for (const auto& ch : m_routes)
+            {
+                const auto* src = static_cast<const BYTE*>(ch.buffer->buffers[buffIdx]);
+                auto* const channel = dst + ch.mix * bytes;
+                if (process) ch.scaled(src, ch.bytes, channel, stride, frames);
+                else if (m_validBits)
+                    AudioProcessing::CopyToValidPcm(src, ch.type, ch.bytes, frames, channel, stride, bytes, m_validBits);
+                else ch.raw(src, ch.bytes, channel, stride, frames);
+            }
+            if (process)
+            {
+                float* captured = mix;
+                if (m_bridge)
+                {
+                    if (!m_bridge->Append(mix, frames)) {
+                        m_CaptureClient->Skip(m_bridge->SkipInput(0));
+                        if (!m_bridge->Append(mix, frames)) return false;
+                    }
+                    uint32_t consumed;
+                    captured = m_converted.data();
+                    m_frontBufferFrames = m_bridge->Produce(captured, m_bufferNumFrames, consumed);
+                }
+                AudioProcessing::Ramp(captured, m_frontBufferFrames, gain, m_previousGain,
+                    m_gainFrames, fmt.nSamplesPerSec, channels == 1);
+                const DWORD samples = m_frontBufferFrames * channels;
+                const BYTE* src = reinterpret_cast<const BYTE*>(captured);
+                if (m_validBits)
+                    AudioProcessing::CopyToValidPcm(src, ASIOSTFloat32LSB, sizeof(float), samples,
+                        packet, m_gameSampleBytes, m_gameSampleBytes, m_validBits);
+                else m_captureConvert(src, sizeof(float), packet, m_gameSampleBytes, samples);
+            }
+            else m_previousGain = gain;
+        }
+        if (m_duplicateMono) AudioProcessing::ExpandMono(packet, m_gameSampleBytes, m_frontBufferFrames);
         signal = m_frontBufferFrames && m_CaptureClient->NotifyNewBuffer();
     }
     if (m_debug && m_CaptureClient && m_frontBufferFrames && !signal) ++m_replacedPackets;
@@ -956,6 +981,22 @@ void RSAsioAudioClient::UpdateChannelMap()
         }
 	}
     m_duplicateMono = !isOutput && m_routes.size() == 2 && m_routes[0].buffer == m_routes[1].buffer;
+    if (m_duplicateMono) m_routes.resize(1);
+    if (isOutput && numBufferChannels == 2) {
+        const auto checkPair = [&](unsigned base) {
+            for (unsigned i = 0; i < 2; ++i) {
+                if (std::none_of(m_routes.begin(), m_routes.end(), [&](const Route& ch) {
+                    return unsigned(ch.buffer->channelNum) == base + i && unsigned(ch.mix) == i;
+                })) {
+                    RS_INFO << "  WARNING: incomplete ASIO stereo output pair " << base << "/" << base+1
+                            << ". Check the channel numbers in RS_ASIO.ini." << std::endl;
+                    break;
+                }
+            }
+        };
+        checkPair(baseChannel);
+        if (altOutputBaseChannel != baseChannel) checkPair(altOutputBaseChannel);
+    }
     m_unusedOutputs.clear();
     if (isOutput && m_routes.size() != m_AsioSharedHost.Outputs().size()) {
         // Some drivers require opening every channel. Cache the complement
@@ -964,6 +1005,28 @@ void RSAsioAudioClient::UpdateChannelMap()
             if (std::none_of(m_routes.begin(), m_routes.end(),
                     [&](const Route& route) { return route.buffer == out.buffer; }))
                 m_unusedOutputs.push_back(out);
+    }
+}
+
+void RSAsioAudioClient::LogRoutes(bool output, bool resample, bool monoInput) const
+{
+    // Describe the steady, unity-gain route. A ramp may temporarily use a mix buffer.
+    for (const auto& ch : m_routes) {
+        const auto src = output ? m_gameSampleType : ch.type;
+        const auto dst = output ? ch.type : m_gameSampleType;
+        const bool contiguous = output ? m_WaveFormat.Format.nChannels == 1 : monoInput;
+        const auto from = resample && output ? ASIOSTFloat32LSB : src;
+        const auto to = resample && !output ? ASIOSTFloat32LSB : dst;
+        const bool vectorized = contiguous && !(output && resample) && (output || !m_validBits || resample)
+            && (to == ASIOSTFloat32LSB && from != ASIOSTFloat64LSB ||
+                from == ASIOSTFloat32LSB && to == ASIOSTInt16LSB);
+        const bool avx2 = m_directPath == DirectPath::FloatAvx2 || (resample && m_avxRender);
+        const bool sse2 = m_directPath == DirectPath::Pcm16Sse2 ||
+            (vectorized && m_AsioSharedHost.GetBufferNumFrames() >= 4);
+        const char* kernel = avx2 ? "AVX2" : sse2 ? "SSE2" : "Scalar";
+        RS_INFO << "  ASIO " << (output ? "output " : "input ") << ch.buffer->channelNum << ": "
+                << (resample ? "Resampled" : "Direct") << ", " << src << " -> " << dst
+                << ", " << kernel << " at unity gain" << (m_duplicateMono ? ", mono to L/R" : "") << std::endl;
     }
 }
 

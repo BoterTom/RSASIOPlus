@@ -1,12 +1,14 @@
 #pragma once
 
 #include "ComBaseUnknown.h"
+#include "ScopedInterface.h"
+#include <mutex>
 
 template<typename TBase = IAudioClient>
 class DebugWrapperAudioClient : public ComBaseUnknown<TBase>
 {
 public:
-	DebugWrapperAudioClient(TBase& realAudioClient, const std::wstring deviceId);
+	DebugWrapperAudioClient(TBase& realAudioClient, const std::wstring& deviceId);
 	DebugWrapperAudioClient(const DebugWrapperAudioClient&) = delete;
 	DebugWrapperAudioClient(DebugWrapperAudioClient&&) = delete;
 	virtual ~DebugWrapperAudioClient();
@@ -26,21 +28,22 @@ public:
 	virtual HRESULT STDMETHODCALLTYPE SetEventHandle(HANDLE eventHandle) override;
 	virtual HRESULT STDMETHODCALLTYPE GetService(REFIID riid, void **ppv) override;
 
-	const std::wstring GetDeviceId() const;
+	const std::wstring& GetDeviceId() const;
 
 protected:
 	TBase& m_RealAudioClient;
 	std::wstring m_DeviceId;
 
-	IAudioCaptureClient* m_CaptureClient = nullptr;
-	IAudioRenderClient* m_RenderClient = nullptr;
+	std::mutex m_ServiceMutex;
+	ScopedInterface<IAudioCaptureClient> m_CaptureClient;
+	ScopedInterface<IAudioRenderClient> m_RenderClient;
 };
 
 template<typename TBase = IAudioClient2>
 class DebugWrapperAudioClient2 : public DebugWrapperAudioClient<TBase>
 {
 public:
-	DebugWrapperAudioClient2(TBase& realAudioClient, const std::wstring deviceId);
+	DebugWrapperAudioClient2(TBase& realAudioClient, const std::wstring& deviceId);
 	DebugWrapperAudioClient2(const DebugWrapperAudioClient2&) = delete;
 	DebugWrapperAudioClient2(DebugWrapperAudioClient2&&) = delete;
 	virtual ~DebugWrapperAudioClient2();
@@ -55,7 +58,7 @@ public:
 class DebugWrapperAudioClient3 : public DebugWrapperAudioClient2<IAudioClient3>
 {
 public:
-	DebugWrapperAudioClient3(IAudioClient3& realAudioClient, const std::wstring deviceId);
+	DebugWrapperAudioClient3(IAudioClient3& realAudioClient, const std::wstring& deviceId);
 	DebugWrapperAudioClient3(const DebugWrapperAudioClient3&) = delete;
 	DebugWrapperAudioClient3(DebugWrapperAudioClient3&&) = delete;
 	virtual ~DebugWrapperAudioClient3();

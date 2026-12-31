@@ -8,7 +8,6 @@ public:
 	DebugDeviceEnum(IMMDeviceEnumerator* enumerator);
 	DebugDeviceEnum(const DebugDeviceEnum&) = delete;
 	DebugDeviceEnum(DebugDeviceEnum&&) = delete;
-	virtual ~DebugDeviceEnum();
 
 	virtual HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppvObject) override;
 
@@ -19,7 +18,7 @@ public:
 	virtual HRESULT STDMETHODCALLTYPE UnregisterEndpointNotificationCallback(IMMNotificationClient *pClient) override;
 
 private:
-	virtual void UpdateAvailableDevices() override;
+	HRESULT UpdateAvailableDevices(Devices& next) override;
 
-	IMMDeviceEnumerator* m_RealEnumerator = nullptr;
+	ScopedInterface<IMMDeviceEnumerator> m_RealEnumerator;
 };

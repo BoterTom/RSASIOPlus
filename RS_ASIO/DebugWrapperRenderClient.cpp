@@ -17,47 +17,23 @@ DebugWrapperRenderClient::~DebugWrapperRenderClient()
 
 HRESULT STDMETHODCALLTYPE DebugWrapperRenderClient::GetBuffer(UINT32 NumFramesRequested, BYTE **ppData)
 {
-	HRESULT hr = E_FAIL;
-
-	if (m_GetCount < 3)
+	const HRESULT hr = m_RealClient.GetBuffer(NumFramesRequested, ppData);
+	if (m_GetCount < 3 || FAILED(hr))
 	{
 		RS_DEBUG_LOG << m_DeviceId << " " << __FUNCTION__ << " NumFramesRequested: " << NumFramesRequested << std::endl;
-
-		hr = m_RealClient.GetBuffer(NumFramesRequested, ppData);
+		DEBUG_PRINT_HR(hr);
 	}
-	else
-	{
-		hr = m_RealClient.GetBuffer(NumFramesRequested, ppData);
-		if (FAILED(hr))
-		{
-			RS_DEBUG_LOG << m_DeviceId << " " << __FUNCTION__ << " NumFramesRequested: " << NumFramesRequested << std::endl;
-		}
-	}
-
-	DEBUG_PRINT_HR(hr);
 	return hr;
 }
 
 HRESULT STDMETHODCALLTYPE DebugWrapperRenderClient::ReleaseBuffer(UINT32 NumFramesWritten, DWORD dwFlags)
 {
-	HRESULT hr = E_FAIL;
-
-	if (m_GetCount < 3)
+	const HRESULT hr = m_RealClient.ReleaseBuffer(NumFramesWritten, dwFlags);
+	if (m_GetCount < 3 || FAILED(hr))
 	{
-		++m_GetCount;
+		if (m_GetCount < 3) ++m_GetCount;
 		RS_DEBUG_LOG << m_DeviceId << " " << __FUNCTION__ << " NumFramesWritten: " << NumFramesWritten << std::endl;
-		hr = m_RealClient.ReleaseBuffer(NumFramesWritten, dwFlags);
+		DEBUG_PRINT_HR(hr);
 	}
-	else
-	{
-		hr = m_RealClient.ReleaseBuffer(NumFramesWritten, dwFlags);
-		if (FAILED(hr))
-		{
-			RS_DEBUG_LOG << m_DeviceId << " " << __FUNCTION__ << " NumFramesWritten: " << NumFramesWritten << std::endl;
-		}
-	}
-
-	DEBUG_PRINT_HR(hr);
-
 	return hr;
 }

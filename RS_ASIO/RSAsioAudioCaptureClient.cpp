@@ -12,6 +12,7 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioCaptureClient::GetBuffer(BYTE **ppData, UIN
 {
 	std::lock_guard<std::mutex> g(m_mutex);
 
+	if (ppData) *ppData = nullptr;
 	if (!ppData || !pNumFramesToRead || !pdwFlags)
 		return E_POINTER;
 

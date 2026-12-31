@@ -47,7 +47,11 @@ try {
         Invoke-Suite AudioRingBufferStress @('FirAvx2.obj')
         Invoke-Suite AudioProcessingTests $objs
         Invoke-Suite SpectrumTests @('FirAvx2.obj')
-        Invoke-Suite AsioClientTests $all
+        $enumUnits = 'RSBaseDeviceEnum','RSAggregatorDeviceEnum','RSDeviceCollection','DebugDeviceEnum',
+            'DebugWrapperDevice','DebugWrapperEndpoint','DebugWrapperAudioClient','DebugWrapperAudioEndpointVolume',
+            'DebugWrapperCaptureClient','DebugWrapperRenderClient'
+        Invoke-Compiler /MP /c @($enumUnits | ForEach-Object { "$src/$_.cpp" })
+        Invoke-Suite AsioClientTests ($all + @($enumUnits | ForEach-Object { "$_.obj" }))
         Invoke-Suite StreamOutputTests ($objs + 'WasapiStreamOutput.obj')
     }
     if ($plus) {

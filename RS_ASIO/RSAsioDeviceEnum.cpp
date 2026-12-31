@@ -8,28 +8,34 @@
 #include "AsioHelpers.h"
 #include "AsioSharedHost.h"
 
-void RSAsioDeviceEnum::SetConfig(const RSAsioConfig& config)
+void RSAsioDeviceEnum::SetConfig(const RSAsioConfig& config, bool enableOutputs, bool enableInputs)
 {
-	m_DeviceListNeedsUpdate = true;
 	m_Config = config;
+	if (!enableOutputs) m_Config.output.asioDriverName.clear();
+	if (!enableInputs)
+		for (auto& input : m_Config.inputs) input.asioDriverName.clear();
+	m_DeviceListNeedsUpdate = true;
 }
 
-void RSAsioDeviceEnum::UpdateAvailableDevices()
+HRESULT RSAsioDeviceEnum::UpdateAvailableDevices(Devices& next)
 {
-	m_DeviceListNeedsUpdate = false;
+	auto addDevice = [](Endpoints& endpoints, ScopedInterface<IMMDevice> device)
+	{
+		if (!endpoints.devices.size())
+			for (auto& entry : endpoints.defaults) entry = RetainInterface(device.get());
+		endpoints.devices.AddDevice(std::move(device));
+	};
 
-	ClearAll();
-
-	std::vector<AsioHelpers::DriverInfo> asioDriversInfo = AsioHelpers::FindDrivers();
+	const auto drivers = AsioHelpers::FindDrivers();
 
 	std::vector<ScopedInterface<AsioSharedHost>> createdAsioHosts;
 	auto fnFindOrCreateAsioHost = [&](const std::string& name) -> AsioSharedHost*
 	{
-		for (const auto& info : asioDriversInfo)
+		const auto wideName = AudioWide(name);
+		for (const auto& info : drivers)
 		{
-			if (info.Name == name || AudioWide(info.Name)==AudioWide(name))
+			if (info.Name == name || (!wideName.empty() && AudioWide(info.Name) == wideName))
 			{
-				// check if we already have this host created
 				for (const auto& host : createdAsioHosts)
 				{
 					if (host->Matches(info.Clsid,info.DllPath))
@@ -38,13 +44,12 @@ void RSAsioDeviceEnum::UpdateAvailableDevices()
 					}
 				}
 
-				// if we got here, we don't have it created yet and we'll create it now
 				AsioSharedHost* newHost = AsioHelpers::CreateAsioHost(info);
 				if (newHost)
 				{
-					newHost->SetResamplingMode(m_Config.resamplingMode);
 					ScopedInterface<AsioSharedHost> owner(newHost);
-                    createdAsioHosts.emplace_back(std::move(owner));
+					newHost->SetResamplingMode(m_Config.resamplingMode);
+					createdAsioHosts.emplace_back(std::move(owner));
 					return newHost;
 				}
 			}
@@ -71,11 +76,12 @@ void RSAsioDeviceEnum::UpdateAvailableDevices()
 			config.enableSoftwareMasterVolumeControl = m_Config.output.enableSoftwareMasterVolumeControl;
 			config.enableRefCountHack = m_Config.output.enableRefCountHack;
 
-			host->RequestChannels(true,config.baseAsioChannelNumber,config.numAsioChannels);
-            if (config.altOutputBaseAsioChannelNumber) host->RequestChannels(true,*config.altOutputBaseAsioChannelNumber,config.numAsioChannels);
-            ScopedInterface<RSAsioDevice> device(new RSAsioDevice(*host, L"{ASIO Out}", config));
+			host->RequestChannels(true, config.baseAsioChannelNumber, config.numAsioChannels);
+			if (config.altOutputBaseAsioChannelNumber)
+				host->RequestChannels(true, *config.altOutputBaseAsioChannelNumber, config.numAsioChannels);
+			ScopedInterface<RSAsioDevice> device(new RSAsioDevice(*host, L"{ASIO Out}", config));
 			device->SetMasterVolumeLevelScalar((float)m_Config.output.softwareMasterVolumePercent / 100.0f);
-			m_RenderDevices.AddDevice(device.get());
+			addDevice(next.render, std::move(device));
 
 			RS_INFO << __FUNCTION__ << " - OK" << std::endl;
 		}
@@ -116,7 +122,7 @@ void RSAsioDeviceEnum::UpdateAvailableDevices()
 				host->RequestChannels(false,config.baseAsioChannelNumber,1);
 				ScopedInterface<RSAsioDevice> device(new RSAsioDevice(*host, id, config));
 				device->SetMasterVolumeLevelScalar((float)inputCfg.softwareMasterVolumePercent / 100.0f);
-				m_CaptureDevices.AddDevice(device.get());
+				addDevice(next.capture, std::move(device));
 
 				RS_INFO << __FUNCTION__ << " - OK" << std::endl;
 			}
@@ -129,26 +135,5 @@ void RSAsioDeviceEnum::UpdateAvailableDevices()
 		++inputIdx;
 	}
 
-	// clear up
-	createdAsioHosts.clear();
-
-	// fill defaults
-	for (IMMDevice* dev : m_RenderDevices)
-	{
-		for (IMMDevice*& defaultDev : m_DefaultRenderDevices)
-		{
-			defaultDev = dev;
-			defaultDev->AddRef();
-		}
-		break;
-	}
-	for (IMMDevice* dev : m_CaptureDevices)
-	{
-		for (IMMDevice*& defaultDev : m_DefaultCaptureDevices)
-		{
-			defaultDev = dev;
-			defaultDev->AddRef();
-		}
-		break;
-	}
+	return S_OK;
 }

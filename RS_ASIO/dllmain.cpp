@@ -18,15 +18,12 @@ BOOL APIENTRY DllMain( HMODULE hModule,
     switch (ul_reason_for_call)
     {
     case DLL_PROCESS_ATTACH:
-		DisableThreadLibraryCalls(hModule);
-
 		rslog::InitLog();
 		RS_INFO << " - Wrapper DLL loaded (v" RS_ASIO_VERSION_STRING ", " RSASIO_PLUS_LABEL ")" << std::endl;
 		InitPatcher();
 		PatchOriginalCode();
 		break;
 	case DLL_PROCESS_DETACH:
-		DeinitPatcher();
 		RS_INFO << " - Wrapper DLL unloaded" << std::endl;
 		rslog::CleanupLog();
 		break;

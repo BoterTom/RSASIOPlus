@@ -5,52 +5,16 @@
 class RSAggregatorDeviceEnum : public RSBaseDeviceEnum
 {
 public:
-	RSAggregatorDeviceEnum();
-	RSAggregatorDeviceEnum(const RSAggregatorDeviceEnum&) = delete;
-	RSAggregatorDeviceEnum(RSAggregatorDeviceEnum&&) = delete;
-	virtual ~RSAggregatorDeviceEnum();
-
 	void AddDeviceEnumerator(IMMDeviceEnumerator* enumerator, bool enableOutputs, bool enableInputs);
 
-protected:
+private:
 	struct TrackedEnumerator
 	{
-		TrackedEnumerator(IMMDeviceEnumerator* enumerator, bool enableOutputs, bool enableInputs)
-		{
-			this->enumerator = enumerator;
-			this->enableOutputs = enableOutputs;
-			this->enableInputs = enableInputs;
-			if (enumerator)
-			{
-				enumerator->AddRef();
-			}
-		}
-
-		TrackedEnumerator(const TrackedEnumerator&) = delete;
-		TrackedEnumerator& operator=(const TrackedEnumerator&) = delete;
-		TrackedEnumerator(TrackedEnumerator&& other) noexcept
-			: enumerator(other.enumerator), enableOutputs(other.enableOutputs), enableInputs(other.enableInputs)
-		{
-			other.enumerator = nullptr;
-		}
-
-		~TrackedEnumerator()
-		{
-			if (enumerator)
-			{
-				enumerator->Release();
-			}
-		}
-
-		IMMDeviceEnumerator* enumerator = nullptr;
-		bool enableOutputs = true;
-		bool enableInputs = true;
+		ScopedInterface<IMMDeviceEnumerator> enumerator;
+		bool enableOutputs;
+		bool enableInputs;
 	};
 
-protected:
-	TrackedEnumerator* FindTrackedEnumerator(IMMDeviceEnumerator* enumerator);
-	virtual void UpdateAvailableDevices() override;
-	virtual void ClearAll() override;
-
+	HRESULT UpdateAvailableDevices(Devices& next) override;
 	std::vector<TrackedEnumerator> m_Enumerators;
 };

@@ -14,6 +14,7 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioRenderClient::GetBuffer(UINT32 NumFramesReq
 
 	if (!ppData)
 		return E_POINTER;
+	*ppData = nullptr;
 
 	if (!m_AsioAudioClient.GetAsioDevice().GetAsioHost().IsValid())
 		return AUDCLNT_E_DEVICE_INVALIDATED;
@@ -27,10 +28,7 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioRenderClient::GetBuffer(UINT32 NumFramesReq
 	BYTE* backbuffer = GetBackbufferIfPending(nullptr, nullptr);
 
 	if (!backbuffer)
-	{
-		*ppData = nullptr;
 		return AUDCLNT_E_BUFFER_ERROR;
-	}
 
 	*ppData = backbuffer;
 

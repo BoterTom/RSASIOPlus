@@ -46,21 +46,21 @@ static void checkOutput(unsigned src, unsigned dst, unsigned hz, bool reject = f
     const unsigned warm = count;
     double sumRe=0, sumIm=0, energy=0;
     unsigned input=0, output=0;
-    float x[256], y[256], single[256];
+    float x[256], y[256], monoInput[128], single[128];
     while (output < warm + count) {
         const unsigned n = (std::min)(61u,warm+count-output);
         const unsigned add = stereo.Needed(n)-stereo.Available();
         CHECK(add <= 128);
         for (unsigned i=0; i<add; ++i,++input) {
-            x[2*i] = float(std::cos(omega*input));
+            monoInput[i] = x[2*i] = float(std::cos(omega*input));
             x[2*i+1] = float(std::sin(omega*input));
         }
-        CHECK(stereo.Append(x,add) && mono.Append(x,add));
+        CHECK(stereo.Append(x,add) && mono.Append(monoInput,add));
         uint32_t used=0;
         CHECK(stereo.Produce(y,n,used)==n && mono.Produce(single,n,used)==n);
         for (unsigned i=0; i<n; ++i,++output) {
             const double re=y[2*i], im=y[2*i+1];
-            CHECK(std::abs(re-single[2*i])<1.e-6 && single[2*i]==single[2*i+1]);
+            CHECK(std::abs(re-single[i])<1.e-6);
             if (output<warm) continue;
             const double phase=omega*(double(output)*src/dst-stereo.Delay());
             sumRe+=re*std::cos(phase)+im*std::sin(phase);

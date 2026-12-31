@@ -1,140 +1,50 @@
 #include "stdafx.h"
-#include "ScopedInterface.h"
 #include "RSDeviceCollection.h"
-
-RSDeviceCollection::RSDeviceCollection()
-{
-}
-
-RSDeviceCollection::RSDeviceCollection(const RSDeviceCollection& other)
-{
-	Clear();
-	m_Devices.reserve(other.m_Devices.size());
-	for (IMMDevice* dev : other.m_Devices)
-	{
-		m_Devices.push_back(dev);
-		dev->AddRef();
-	}
-}
-
-RSDeviceCollection::RSDeviceCollection(RSDeviceCollection&& other)
-{
-	m_Devices.swap(other.m_Devices);
-}
-
-RSDeviceCollection::~RSDeviceCollection()
-{
-	Clear();
-}
 
 HRESULT STDMETHODCALLTYPE RSDeviceCollection::GetCount(UINT *pcDevices)
 {
-	if (!pcDevices)
-		return E_POINTER;
-	*pcDevices = (UINT)m_Devices.size();
+	if (!pcDevices) return E_POINTER;
+	*pcDevices = static_cast<UINT>(m_Devices.size());
 	return S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE RSDeviceCollection::Item(UINT nDevice, IMMDevice **ppDevice)
 {
-	if (nDevice >= m_Devices.size())
-		return E_INVALIDARG;
-	if (!ppDevice)
-		return E_POINTER;
-
-	IMMDevice* dev = m_Devices[nDevice];
-	dev->AddRef();
-	*ppDevice = dev;
-
+	if (!ppDevice) return E_POINTER;
+	*ppDevice = nullptr;
+	if (nDevice >= m_Devices.size()) return E_INVALIDARG;
+	*ppDevice = RetainInterface(m_Devices[nDevice].get()).release();
 	return S_OK;
 }
 
-bool RSDeviceCollection::UpdateDevicesFromCollection(IMMDeviceCollection& collection, bool checkForRemoval)
+void RSDeviceCollection::AddDevice(ScopedInterface<IMMDevice> device)
 {
-	UINT n = 0;
-	if (FAILED(collection.GetCount(&n)))
-	{
-		return false;
-	}
-
-	// extract devices into a vector to ease data iterating
-	std::vector<ScopedInterface<IMMDevice>> devices;
-	devices.reserve(n);
-
-	for (UINT i = 0; i < n; ++i)
-	{
-		IMMDevice* dev = nullptr;
-		if (SUCCEEDED(collection.Item(i, &dev)))
-		{
-			devices.emplace_back(dev);
-		}
-	}
-
-	if (checkForRemoval)
-	{
-		RemoveIf([&devices](IMMDevice* dev) -> bool
-			{
-				return std::none_of(devices.begin(),devices.end(),[dev](const auto& item){return item.get()==dev;});
-			});
-	}
-
-    for (auto& dev : devices)
-        if (dev && !HasDevice(dev.get())) {
-            m_Devices.push_back(dev.get());
-            dev.release();
-        }
-    return true;
+	if (device && std::find(m_Devices.begin(), m_Devices.end(), device) == m_Devices.end())
+		m_Devices.push_back(std::move(device));
 }
 
-bool RSDeviceCollection::HasDevice(IMMDevice* device) const
+void RSDeviceCollection::AppendActive(const RSDeviceCollection& source, DWORD stateMask)
 {
-	return std::find(m_Devices.begin(), m_Devices.end(), device) != m_Devices.end();
-}
-
-void RSDeviceCollection::AddDevice(IMMDevice* device)
-{
-	if (device)
+	m_Devices.reserve(m_Devices.size() + source.size());
+	for (const auto& device : source.m_Devices)
 	{
-		m_Devices.push_back(device);
-		device->AddRef();
+		DWORD state = 0;
+		if (SUCCEEDED(device->GetState(&state)) && (state & stateMask))
+			m_Devices.push_back(RetainInterface(device.get()));
 	}
 }
 
-void RSDeviceCollection::Clear()
+IMMDevice* RSDeviceCollection::FindById(LPCWSTR id) const
 {
-	for (auto device : m_Devices)
-	{
-		device->Release();
-	}
-	m_Devices.clear();
-}
-
-void RSDeviceCollection::RemoveIf(std::function<bool(IMMDevice*)> callback)
-{
-	auto end = std::remove_if(m_Devices.begin(), m_Devices.end(), [&](IMMDevice* device)
-	{
-		if (!callback(device)) return false;
-		device->Release();
-		return true;
-	});
-	m_Devices.erase(end, m_Devices.end());
-}
-
-IMMDevice* RSDeviceCollection::FindById(LPCWSTR id)
-{
-	for (IMMDevice* dev : m_Devices)
+	for (const auto& device : m_Devices)
 	{
 		LPWSTR strId = nullptr;
-		if (SUCCEEDED(dev->GetId(&strId)))
+		if (SUCCEEDED(device->GetId(&strId)) && strId)
 		{
-			bool match = (lstrcmpW(id, strId) == 0);
+			const bool match = lstrcmpW(id, strId) == 0;
 			CoTaskMemFree(strId);
-			if (match)
-			{
-				return dev;
-			}
+			if (match) return device.get();
 		}
 	}
-
 	return nullptr;
 }

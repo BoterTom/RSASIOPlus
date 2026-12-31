@@ -1,5 +1,37 @@
 # Changelog
 
+## RSASIO+ 1.4
+
+RSASIO+ 1.4 improves guitar capture, fixes missed audio notifications and adds support for four more ASIO sample formats. Existing `RS_ASIO.ini` files remain compatible.
+
+### Guitar input and stereo playback
+
+- Process a mono guitar signal once through conversion, volume changes and resampling. If the game requests the same input on both channels, copy the processed signal to both sides. Independent stereo inputs, game output and the Windows stream retain their channel layouts.
+- Combine sample conversion and steady gain in the AVX2 and SSE2 capture paths. Keep volume changes smooth across short audio blocks.
+- Preserve integer precision at full volume. Round directly to the requested PCM bit depth when Windows uses a wider container, avoiding a second rounding step.
+- Support `Int32LSB24`, `Int32LSB20`, `Int32LSB18` and `Int32LSB16` for ASIO input and output. The driver selects the format automatically.
+
+### ASIO stability and compatibility
+
+- Fix a missed wakeup when Rocksmith requests a capture packet again with `ReleaseBuffer(0)` while a newer packet is waiting.
+- In `BufferSizeMode=host`, reuse the block size already negotiated by the first client on a shared driver. Input and output can now request different block durations and use compatible standard or extensible Windows audio formats.
+- Wake waiting audio clients when the driver requests a reset or unexpectedly changes sample rate. Report the device as unavailable and handle errors when stopping the driver.
+- Skip setup of disabled ASIO endpoints and consistently honor disabled software volume controls.
+- Release driver libraries and audio interfaces on initialization failures. Retry device enumeration after an error without keeping an incomplete list.
+
+### Audio processing and cleanup
+
+- Avoid clearing silent game buffers twice when direct ASIO handles playback. Preserve silence for streaming and resampling.
+- Reuse fixed parts of capture timestamps and simplify how the resampler calculates the number of input frames needed for each block.
+- Simplify the sample conversion table, remove unused code and reduce duplicate work in device discovery and debug logging.
+- Keep the existing FIR filters and adaptive Windows streaming behavior.
+
+### Diagnostics
+
+- With `EnableLogging=1` and `EnableDebug=1`, show Direct or Resampled mode, sample formats and the converter used at full volume for each ASIO route.
+- Summarize driver-reported overloads, resync requests and reset requests when the last client stops.
+- Show fractional milliseconds for audio blocks, warn about incomplete stereo output pairs and check driver limits before suggesting a smaller input buffer.
+
 ## RSASIO+ 1.35
 
 RSASIO+ 1.35 helps the Windows audio stream hold a lower buffer and recover more smoothly when timing changes. The ASIO buffer size and resampling filters are unchanged.

@@ -93,7 +93,7 @@ HRESULT STDMETHODCALLTYPE RSAsioDevice::GetState(DWORD *pdwState)
 	if (!pdwState)
 		return E_POINTER;
 
-	*pdwState = DEVICE_STATE_ACTIVE;
+	*pdwState = m_AsioSharedHost.IsValid() ? DEVICE_STATE_ACTIVE : DEVICE_STATE_NOTPRESENT;
 
 	return S_OK;
 }
@@ -132,11 +132,6 @@ bool RSAsioDevice::SetMasterVolumeLevelScalar(float fLevel)
 		return false;
 	m_SoftwareMasterVolumeScalar.store(fLevel, std::memory_order_relaxed);
 	return true;
-}
-
-float RSAsioDevice::GetMasterVolumeLevelScalar() const
-{
-	return m_SoftwareMasterVolumeScalar.load(std::memory_order_relaxed);
 }
 
 bool RSAsioDevice::GetSoftwareVolumeScalar(float* pOutScalar) const

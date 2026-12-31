@@ -33,7 +33,7 @@ HRESULT STDMETHODCALLTYPE DebugWrapperEndpoint::GetDataFlow(EDataFlow *pDataFlow
 	HRESULT hr = m_RealEndpoint.GetDataFlow(pDataFlow);
 	DEBUG_PRINT_HR(hr);
 
-	if (SUCCEEDED(hr))
+	if (SUCCEEDED(hr) && pDataFlow)
 	{
 		RS_DEBUG_LOG << "  *pDataFlow: " << Dataflow2String(*pDataFlow) << std::endl;
 	}

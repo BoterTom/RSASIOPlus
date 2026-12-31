@@ -162,29 +162,6 @@ void Patch_CallRelativeAddress(const std::vector<void*>& offsets, void* TargetFn
 	}
 }
 
-void Patch_ReplaceWithNops(void* offset, size_t numBytes)
-{
-	DWORD oldProtectFlags = 0;
-	if (!RedirectedVirtualProtect(offset, numBytes, PAGE_WRITECOPY, &oldProtectFlags))
-	{
-		RS_ERROR << "Failed to change memory protection" << std::endl;
-	}
-	else
-	{
-		BYTE* byte = (BYTE*)offset;
-		for (size_t i = 0; i < numBytes; ++i)
-		{
-			byte[i] = 0x90; // nop
-		}
-
-		FlushInstructionCache(GetCurrentProcess(), offset, numBytes);
-		if (!RedirectedVirtualProtect(offset, numBytes, oldProtectFlags, &oldProtectFlags))
-		{
-			RS_ERROR << "Failed to restore memory protection" << std::endl;
-		}
-	}
-}
-
 bool Patch_ReplaceWithBytes(void* offset, size_t numBytes, const BYTE* replaceBytes)
 {
 	DWORD oldProtectFlags = 0;
@@ -367,10 +344,6 @@ void InitPatcher()
 		RS_ERROR << "Failed get proc address for NtProtectVirtualMemory in ntdll.dll" << std::endl;
 		return;
 	}
-}
-
-void DeinitPatcher()
-{
 }
 
 void PatchOriginalCode()

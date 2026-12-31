@@ -15,6 +15,9 @@ public:
         const auto divisor = std::gcd(inRate, outRate);
         m_inRate /= divisor;
         m_outRate /= divisor;
+        // Needed() must cover both the last sample read and the source
+        // frames advanced. With a sub-frame step the read can be ahead.
+        m_readAhead = m_outRate > m_inRate ? m_outRate - m_inRate : 0;
         m_fir.Initialize(double(inRate)/outRate, true, m_outRate, outRate);
         m_channels = mono && m_fir.Fixed() ? 1u : 2u;
         m_history = m_fir.Taps()-1;
@@ -51,11 +54,10 @@ public:
     uint32_t Needed(uint32_t outputs) const
     {
         if (!outputs) return 0;
-        const uint64_t end = uint64_t(outputs) * m_inRate + m_phase;
-        // A sub-frame step may read one more frame than it consumes.
-        return (std::max)(uint32_t(end / m_outRate), uint32_t((end - m_inRate) / m_outRate + 1));
+        return uint32_t((uint64_t(outputs) * m_inRate + m_phase + m_readAhead) / m_outRate);
     }
 
+    // A mono bridge takes and returns one contiguous sample per frame.
     bool Append(const float* src, uint32_t n)
     {
         const uint32_t capacity = m_mask + 1;
@@ -69,9 +71,11 @@ public:
             const size_t bytes = m_channels * block * sizeof(float);
             if (!src) std::memset(dst, 0, bytes);
             else {
-                if (m_channels == 2) std::memcpy(dst, src, bytes);
-                else for (uint32_t i = 0; i < block; ++i) dst[i] = src[2*i];
-                src += 2 * block;
+                if (m_mono && m_channels == 2) {
+                    // Only the general, interpolated FIR needs stereo input.
+                    for (uint32_t i = 0; i < block; ++i) dst[2*i] = dst[2*i+1] = src[i];
+                } else std::memcpy(dst, src, bytes);
+                src += (m_mono ? 1 : 2) * block;
             }
             if (pos < m_history) {
                 const auto mirror = (std::min)(block, m_history-pos);
@@ -98,13 +102,12 @@ public:
         {
             const uint32_t start = (m_read - m_history) & m_mask;
             const float* input = m_data.data() + m_channels*start;
-            if (m_fir.Fixed()) m_fir.ProcessFixed(input, m_phase, m_channels == 1, dst[0], dst[1]);
-            else {
-                m_fir.Process(input, m_phase*m_scale, dst[0], dst[1]);
-                if (m_mono) dst[1] = dst[0];
-            }
+            float unused;
+            float& right = m_mono ? unused : dst[1];
+            if (m_fir.Fixed()) m_fir.ProcessFixed(input, m_phase, m_mono, dst[0], right);
+            else m_fir.Process(input, m_phase*m_scale, dst[0], right);
             ++done;
-            dst += 2;
+            dst += m_mono ? 1 : 2;
             m_phase += m_inRate;
             while (m_phase >= m_outRate && m_count)
             {
@@ -118,7 +121,7 @@ public:
     }
 
 private:
-    uint32_t m_inRate, m_outRate, m_mask, m_read = 0, m_count = 0, m_phase = 0;
+    uint32_t m_inRate, m_outRate, m_readAhead, m_mask, m_read = 0, m_count = 0, m_phase = 0;
     uint32_t m_channels, m_history;
     bool m_mono;
     double m_scale;

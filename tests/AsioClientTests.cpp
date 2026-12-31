@@ -2,6 +2,8 @@
 #include "../RS_ASIO/stdafx.h"
 #include "../RS_ASIO/RSAsioAudioClient.h"
 #include "../RS_ASIO/RSAsioDevice.h"
+#include "../RS_ASIO/DebugDeviceEnum.h"
+#include "../RS_ASIO/RSAggregatorDeviceEnum.h"
 #include "../RS_ASIO/Utils.h"
 #include "../RS_ASIO/Configurator.h"
 #include "Check.h"
@@ -16,6 +18,7 @@ const RSStreamOutputConfig& GetStreamOutputConfig() { static RSStreamOutputConfi
 static ASIOCallbacks callbacks;
 static unsigned running, alive;
 static double rate;
+static ASIOSampleType captureType = ASIOSTFloat32LSB;
 struct Driver : IAsioDriver {
     float left[2][64]{};
     short right[2][64]{};
@@ -24,6 +27,7 @@ struct Driver : IAsioDriver {
     long latency=64;
     unsigned latencyCalls=0;
     bool notifyDuringQuery=false;
+    bool failStop=false;
     Driver() { ++alive; }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void**) override { return E_NOINTERFACE; }
     ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
@@ -34,7 +38,7 @@ struct Driver : IAsioDriver {
     long getDriverVersion() override { return 1; }
     void getErrorMessage(char* s) override { *s=0; }
     ASIOError start() override { CHECK(!running++); return ASE_OK; }
-    ASIOError stop() override { CHECK(!--running); return ASE_OK; }
+    ASIOError stop() override { CHECK(!--running); return failStop ? ASE_HWMalfunction : ASE_OK; }
     ASIOError getChannels(long* a,long* b) override {*a=1;*b=rate==gameRate ? 3 : 2;return ASE_OK;}
     ASIOError getLatencies(long* a,long* b) override {
         ++latencyCalls;
@@ -45,7 +49,7 @@ struct Driver : IAsioDriver {
         }
         return ASE_OK;
     }
-    ASIOError getBufferSize(long* a,long* b,long* c,long* d) override {*a=*b=*c=64;*d=0;return ASE_OK;}
+    ASIOError getBufferSize(long* a,long* b,long* c,long* d) override {*a=16;*b=256;*c=64;*d=16;return ASE_OK;}
     ASIOError canSampleRate(double r) override {return r==rate ? ASE_OK : ASE_NoClock;}
     ASIOError getSampleRate(double* r) override {*r=rate; return ASE_OK;}
     ASIOError setSampleRate(double r) override {return canSampleRate(r);}
@@ -53,7 +57,7 @@ struct Driver : IAsioDriver {
     ASIOError setClockSource(long) override {return ASE_NotPresent;}
     ASIOError getSamplePosition(ASIOSamples*,ASIOTimeStamp*) override {return ASE_NotPresent;}
     ASIOError getChannelInfo(ASIOChannelInfo* i) override {
-        i->type=i->channel ? ASIOSTInt16LSB : ASIOSTFloat32LSB;
+        i->type=i->isInput ? captureType : i->channel ? ASIOSTInt16LSB : ASIOSTFloat32LSB;
         return ASE_OK;
     }
     ASIOError createBuffers(ASIOBufferInfo* b,long n,long size,ASIOCallbacks* c) override {
@@ -116,10 +120,13 @@ static void Run()
     auto* h=new AsioSharedHost(CLSID{},path);
     CHECK(h->IsValid());
     auto* drv=static_cast<Driver*>(h->GetDriver());
+    DWORD suggested=154;
+    CHECK(h->GetRecommendedBufferSize(suggested) && suggested==144);
     HANDLE events[]{CreateEventW(nullptr,FALSE,FALSE,nullptr), CreateEventW(nullptr,FALSE,FALSE,nullptr)};
     auto open=[&](bool output) {
         RSAsioDevice::Config cfg{};
         cfg.isOutput=output;cfg.numAsioChannels=output?2:1;
+        if (rate==48000 && gameRate==48000) cfg.bufferSizeMode=RSAsioDevice::BufferSizeMode_Host;
         if (!output) cfg.inputVolumeWrites=&StreamVolumeHint::writes[0];
         auto* device=new RSAsioDevice(*h,L"test",cfg);
         auto* client=new RSAsioAudioClient(*device);
@@ -127,8 +134,16 @@ static void Run()
         WAVEFORMATEX* mix = nullptr;
         CHECK(client->GetMixFormat(&mix)==S_OK && mix->nSamplesPerSec==gameRate);
         CoTaskMemFree(mix);
-        WAVEFORMATEX fmt{WAVE_FORMAT_IEEE_FLOAT,2,gameRate,gameRate*8,8,32,0};
-        CHECK(client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE,AUDCLNT_STREAMFLAGS_EVENTCALLBACK,13333,13333,&fmt,nullptr)==S_OK);
+        WAVEFORMATEXTENSIBLE fmt{};
+        fmt.Format={WAVE_FORMAT_IEEE_FLOAT,2,gameRate,gameRate*8,8,32,0};
+        if (!output) {
+            fmt.Format.wFormatTag=WAVE_FORMAT_EXTENSIBLE;
+            fmt.Format.cbSize=sizeof(fmt)-sizeof(fmt.Format);
+            fmt.Samples.wValidBitsPerSample=32;
+            fmt.SubFormat=KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+        }
+        const REFERENCE_TIME duration=output ? 13333 : 16667;
+        CHECK(client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE,AUDCLNT_STREAMFLAGS_EVENTCALLBACK,duration,duration,&fmt.Format,nullptr)==S_OK);
         CHECK(client->SetEventHandle(events[output])==S_OK);
         return client;
     };
@@ -247,6 +262,15 @@ static void Run()
     CHECK(r->GetBuffer(&p,&size,&flags,nullptr,nullptr)==S_OK);
     CHECK(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY);
     CHECK(r->ReleaseBuffer(size)==S_OK);
+    // Resync marks just the first packet. After filter warmup the original
+    // guitar signal must be present in both requested channels.
+    for (unsigned i=1; i<=1+capture.Taps()/64; ++i) {
+        callbacks.bufferSwitch(i%2,0);
+        CHECK(r->GetBuffer(&p,&size,&flags,nullptr,nullptr)==S_OK && !flags && size);
+        if (i*64>=capture.Taps()) for (unsigned j=0;j<2*size;++j)
+            CHECK(std::abs(((float*)p)[j]-.25f)<1e-5f);
+        CHECK(r->ReleaseBuffer(size)==S_OK);
+    }
     CHECK(out->Stop()==S_OK && running==1);
     CHECK(out->Stop()==S_FALSE && running==1);
     CHECK(in->Stop()==S_OK && !running);
@@ -293,16 +317,25 @@ static void Run()
     CHECK(!std::memcmp(copy.data(),saved,bytes));
     CHECK(r->ReleaseBuffer(0)==S_OK);
     callbacks.bufferSwitch(0,0);
+    CHECK(WaitForSingleObject(events[0],0)==WAIT_OBJECT_0);
     CHECK(r->GetBuffer(&p,&size,&flags,&resetPos,nullptr)==S_OK && p==saved);
     CHECK(!std::memcmp(copy.data(),p,bytes));
     CHECK(r->ReleaseBuffer(size)==S_OK);
+    CHECK(WaitForSingleObject(events[0],0)==WAIT_OBJECT_0);
     CHECK(r->GetBuffer(&p,&size,&flags,&resetPos,nullptr)==S_OK);
     CHECK((flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) && resetPos==UINT64(std::ceil(448*gameRate/rate)));
     CHECK(r->ReleaseBuffer(size)==S_OK);
-    callbacks.sampleRateDidChange(rate+1);
+    CHECK(WaitForSingleObject(events[0],0)==WAIT_TIMEOUT);
+    if (rate==gameRate) CHECK(callbacks.asioMessage(kAsioResetRequest,0,nullptr,nullptr));
+    else callbacks.sampleRateDidChange(rate+1);
+    CHECK(WaitForSingleObject(events[0],0)==WAIT_OBJECT_0);
+    DWORD state=0;
+    CHECK(in->GetAsioDevice().GetState(&state)==S_OK && state==DEVICE_STATE_NOTPRESENT);
     CHECK(r->GetNextPacketSize(&size)==AUDCLNT_E_DEVICE_INVALIDATED);
     CHECK(r->GetBuffer(&p,&size,&flags,nullptr,nullptr)==AUDCLNT_E_DEVICE_INVALIDATED);
-    CHECK(in->Stop()==S_OK);
+    drv->failStop=rate==gameRate;
+    CHECK(in->Stop()==(drv->failStop ? AUDCLNT_E_DEVICE_INVALIDATED : S_OK));
+    CHECK(in->Reset()==AUDCLNT_E_DEVICE_INVALIDATED && in->Start()==AUDCLNT_E_DEVICE_INVALIDATED);
     CHECK(out->Release()>0 && in->Release()>0);
     w->Release(); r->Release();
     h->Release();
@@ -310,11 +343,92 @@ static void Run()
     for (auto e:events) CloseHandle(e);
     printf("Game %u / ASIO duplex %.0f Hz passed\n",gameRate,rate);
 }
+struct RetryEnumerator : RSBaseDeviceEnum {
+    explicit RetryEnumerator(IMMDevice* device) : device(RetainInterface(device)) {}
+    ScopedInterface<IMMDevice> device;
+    int attempts=0;
+    HRESULT UpdateAvailableDevices(Devices& next) override {
+        next.capture.devices.AddDevice(RetainInterface(device.get()));
+        if (++attempts==1) return E_FAIL;
+        next.capture.defaults[eConsole]=RetainInterface(device.get());
+        return S_OK;
+    }
+};
+static ScopedInterface<IAudioClient> OpenWrapped(IMMDevice* device) {
+    ScopedInterface<RetryEnumerator> source(new RetryEnumerator(device));
+    ScopedInterface<RSAggregatorDeviceEnum> aggregate(new RSAggregatorDeviceEnum);
+    aggregate->AddDeviceEnumerator(source.get(),false,true);
+    ScopedInterface<DebugDeviceEnum> wrapper(new DebugDeviceEnum(aggregate.get()));
+    IMMDeviceCollection* list=nullptr;
+    CHECK(wrapper->EnumAudioEndpoints(eAll,DEVICE_STATE_ACTIVE,nullptr)==E_POINTER && source->attempts==0);
+    CHECK(wrapper->EnumAudioEndpoints(eAll,DEVICE_STATE_ACTIVE,&list)==E_FAIL && !list);
+    CHECK(wrapper->EnumAudioEndpoints(eAll,DEVICE_STATE_ACTIVE,&list)==S_OK && source->attempts==2);
+    UINT count=0;
+    CHECK(list->GetCount(&count)==S_OK && count==1);
+    list->Release();
+    IMMDevice* input=nullptr;
+    CHECK(wrapper->GetDefaultAudioEndpoint(eCapture,eConsole,&input)==S_OK);
+    IAudioClient* audio=nullptr;
+    CHECK(input->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)&audio)==S_OK);
+    input->Release();
+    return ScopedInterface<IAudioClient>(audio);
+}
+
+static void CheckAlignedCapture() {
+    rate=gameRate=48000;
+    captureType=ASIOSTInt32LSB24;
+    char path[MAX_PATH]{};
+    CHECK(GetModuleFileNameA(nullptr,path,MAX_PATH));
+    ScopedInterface<AsioSharedHost> host(new AsioSharedHost(CLSID{},path));
+    CHECK(host->IsValid());
+    RSAsioDevice::Config config{};
+    config.enableSoftwareEndpointVolmeControl=false;
+    ScopedInterface<RSAsioDevice> device(new RSAsioDevice(*host,L"aligned",config));
+    IAudioEndpointVolume* volume=nullptr;
+    CHECK(device->Activate(__uuidof(IAudioEndpointVolume),CLSCTX_ALL,nullptr,(void**)&volume)==S_OK);
+    float level=0;
+    CHECK(volume->GetMasterVolumeLevelScalar(&level)==E_NOTIMPL);
+    CHECK(volume->SetMasterVolumeLevelScalar(1.f,nullptr)==E_NOTIMPL);
+    CHECK(volume->SetMasterVolumeLevel(0.f,nullptr)==E_NOTIMPL);
+    volume->Release();
+    auto client=OpenWrapped(device.get());
+    WAVEFORMATEXTENSIBLE ext{};
+    ext.Format={WAVE_FORMAT_EXTENSIBLE,1,48000,144000,3,24,22};
+    ext.SubFormat=KSDATAFORMAT_SUBTYPE_PCM;
+    ext.Samples.wValidBitsPerSample=18;
+    CHECK(client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE,AUDCLNT_STREAMFLAGS_EVENTCALLBACK,13333,13333,&ext.Format,nullptr)==S_OK);
+    HANDLE event=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    CHECK(event && client->SetEventHandle(event)==S_OK);
+    IAudioCaptureClient* capture=nullptr;
+    CHECK(client->GetService(IID_PPV_ARGS(&capture))==S_OK);
+    IAudioCaptureClient* again=nullptr;
+    CHECK(client->GetService(IID_PPV_ARGS(&again))==S_OK && capture==again);
+    again->Release();
+    CHECK(client->Start()==S_OK);
+    const int32_t raw[]={31,32,-31,-32,0x7fffff,-0x800000};
+    const int32_t expected[]={0,64,0,-64,0x7fffc0,-0x800000};
+    memcpy(static_cast<Driver*>(host->GetDriver())->in[0],raw,sizeof(raw));
+    callbacks.bufferSwitch(0,0);
+    UINT32 frames=0;
+    DWORD flags=0;
+    BYTE* p=nullptr;
+    CHECK(capture->GetBuffer(&p,&frames,&flags,nullptr,nullptr)==S_OK && frames==64);
+    for (unsigned i=0;i<std::size(expected);++i) CHECK(!memcmp(p+3*i,&expected[i],3));
+    CHECK(capture->ReleaseBuffer(frames)==S_OK && client->Stop()==S_OK);
+    client.reset();
+    CHECK(capture->GetNextPacketSize(&frames)==S_OK && !frames);
+    capture->Release();
+    CloseHandle(event);
+    captureType=ASIOSTFloat32LSB;
+    puts("Aligned ASIO capture, packed valid PCM and disabled volume passed");
+}
+
 int main() {
     DWORD before=0,after=0;
     CHECK(GetProcessHandleCount(GetCurrentProcess(),&before));
     for(unsigned game : {48000u,44100u})
         for(double r : {48000.,44100.,96000.,192000.}) { gameRate=game; rate=r; Run(); }
+    CheckAlignedCapture();
     CHECK(GetProcessHandleCount(GetCurrentProcess(),&after));
     printf("ASIO lifetime handles %lu -> %lu, live drivers %u\n",before,after,alive);
     CHECK(!alive && after<=before+2);

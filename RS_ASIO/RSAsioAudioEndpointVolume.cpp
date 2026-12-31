@@ -45,6 +45,9 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioEndpointVolume::GetChannelCount(UINT *pnCha
 
 HRESULT STDMETHODCALLTYPE RSAsioAudioEndpointVolume::SetMasterVolumeLevel(float fLevelDB, LPCGUID pguidEventContext)
 {
+	if (!IsVolumeControlEnabled())
+		return E_NOTIMPL;
+
 	// Negated so NaN is rejected: every ordered comparison against NaN is false,
 	// so `fLevelDB < min || fLevelDB > max` would let it through and store a
 	// value that reads back as silence but as the topmost step.
@@ -65,6 +68,9 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioEndpointVolume::SetMasterVolumeLevel(float 
 
 HRESULT STDMETHODCALLTYPE RSAsioAudioEndpointVolume::SetMasterVolumeLevelScalar(float fLevel, LPCGUID pguidEventContext)
 {
+	if (!IsVolumeControlEnabled())
+		return E_NOTIMPL;
+
 	// Negated so NaN is rejected - see SetMasterVolumeLevel.
 	if (!(fLevel >= 0.0f && fLevel <= 1.0f))
 		return E_INVALIDARG;
@@ -92,6 +98,9 @@ HRESULT STDMETHODCALLTYPE RSAsioAudioEndpointVolume::GetMasterVolumeLevelScalar(
 {
 	if (!pfLevel)
 		return E_POINTER;
+
+	if (!IsVolumeControlEnabled())
+		return E_NOTIMPL;
 
 	*pfLevel = m_AsioDevice.GetEndpointVolumeLevelScalar();
 

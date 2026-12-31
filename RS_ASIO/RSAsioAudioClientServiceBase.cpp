@@ -64,6 +64,10 @@ BYTE* RSAsioAudioClientServiceBase<TBaseClientService>::GetBackbufferIfPending(
 	if constexpr (std::is_same_v<TBaseClientService, IAudioCaptureClient>) {
 		if (ReplaySize()) {
 			m_replayFrames.store(0, std::memory_order_relaxed);
+			// The auto-reset event for a newer packet can coalesce with
+			// ReleaseBuffer(0)'s replay event. Restore the pending wakeup.
+			if (HasNewBufferWaiting() && client.m_IsStarted && client.m_EventHandle)
+				SetEvent(client.m_EventHandle);
 		} else {
 			if (!HasNewBufferWaiting()) {
 				if (timestamp) *timestamp=0;

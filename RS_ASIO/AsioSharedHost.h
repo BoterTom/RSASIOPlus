@@ -4,16 +4,18 @@
 #include "AudioTiming.h"
 
 #include "ComBaseUnknown.h"
+#include "ScopedInterface.h"
 
 #include <memory>
 #include <string>
 #include <mutex>
-#include <thread>
+#include <type_traits>
 
 class IAsioBufferSwitchListener
 {
 public:
 	virtual bool OnAsioBufferSwitch(unsigned buffIdx, unsigned syncGeneration) = 0;
+	virtual void OnAsioInvalidated() = 0;
     virtual bool IsCapture() const = 0;
 };
 
@@ -42,10 +44,8 @@ public:
     unsigned SyncGeneration() const { return m_syncGeneration.load(std::memory_order_relaxed); }
     void RefreshLatencyIfNeeded(bool fromCapture=false);
     void DrainCallbacks() const;
-	IAsioDriver* GetDriver() { return m_Driver; }
-	const bool GetIsAsio4All() const { return m_AsioDllIsAsio4all; }
-
-	const std::string& GetAsioDllPath() const { return m_AsioDllPath; }
+	IAsioDriver* GetDriver() { return m_Driver.get(); }
+	bool GetIsAsio4All() const { return m_AsioDllIsAsio4all; }
 
 	enum ResamplingMode
 	{
@@ -56,16 +56,16 @@ public:
 
 	ASIOError SetSamplerate(const DWORD rate);
 	void SetResamplingMode(ResamplingMode mode) { m_ResamplingMode = mode; }
-	ResamplingMode GetResamplingMode() const { return m_ResamplingMode; }
 	DWORD GetAsioSampleRate() const { return m_AsioSampleRate; }
 	ASIOError Setup(const WAVEFORMATEX& format, const DWORD bufferDurationFrames);
 	void Reset();
 
 	ASIOError Start();
 
-	void Stop();
+	ASIOError Stop();
 	bool GetPreferredBufferSize(DWORD& outBufferSizeFrames) const;
-	bool ClampBufferSizeToLimits(DWORD& inOutBufferSizeFrames) const;
+	bool ClampBufferSizeToLimits(DWORD& frames) const { return SelectBufferSize(frames, false); }
+	bool GetRecommendedBufferSize(DWORD& frames) const { return SelectBufferSize(frames, true); }
 
 	void AddBufferSwitchListener(IAsioBufferSwitchListener* listener);
 	void RemoveBufferSwitchListener(IAsioBufferSwitchListener* listener);
@@ -84,14 +84,14 @@ public:
 
 private:
 	void DisplayCurrentError() const;
+	bool SelectBufferSize(DWORD& frames, bool roundDown) const;
+	void Invalidate();
 
 	void __cdecl AsioCalback_bufferSwitch(long doubleBufferIndex, ASIOBool directProcess);
 	void __cdecl AsioCalback_sampleRateDidChange(ASIOSampleRate sRate);
 	long __cdecl AsioCalback_asioMessage(long selector, long value, void* message, double* opt);
 	ASIOTime* __cdecl AsioCalback_bufferSwitchTimeInfo(ASIOTime* params, long doubleBufferIndex, ASIOBool directProcess);
 
-	HMODULE m_Module = nullptr;
-	IAsioDriver* m_Driver = nullptr;
 	std::atomic<ULONG> m_StartCount{ 0 };
 	std::recursive_mutex m_StartStopMutex;
     CLSID m_clsid{};
@@ -104,8 +104,10 @@ private:
     bool ReadLatencies();
 	bool m_PostOutputReady = false;
 	std::atomic<bool> m_IsSetup{false}, m_rateChanged{false};
-	bool m_debug = false;
-	WAVEFORMATEXTENSIBLE m_CurrentWaveFormat;
+	const bool m_debug;
+	std::atomic<unsigned> m_overloads{0}, m_resetRequests{0};
+	unsigned m_syncAtStart = 0;
+	DWORD m_gameSampleRate = 0;
 
 	TrampolineToMethod<decltype(ASIOCallbacks::bufferSwitch)> m_Trampoline_bufferSwitch;
 	TrampolineToMethod<decltype(ASIOCallbacks::sampleRateDidChange)> m_Trampoline_sampleRateDidChange;
@@ -131,7 +133,11 @@ private:
 
 	AudioTiming m_timing;
 
-	std::string m_DriverName;
 	std::string m_AsioDllPath;
 	bool m_AsioDllIsAsio4all = false;
+
+	// Release the driver before unloading its DLL and destroying the callbacks.
+	struct UnloadModule { void operator()(HMODULE module) const noexcept { FreeLibrary(module); } };
+	std::unique_ptr<std::remove_pointer_t<HMODULE>, UnloadModule> m_Module;
+	ScopedInterface<IAsioDriver> m_Driver;
 };

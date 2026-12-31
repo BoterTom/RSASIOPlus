@@ -1,93 +1,23 @@
 #include "stdafx.h"
 #include "AudioStrings.h"
+#include <initguid.h>
+#include <propkey.h>
 
 DEFINE_PROPERTYKEY(PKEY_Device_DeviceIdHiddenKey1, 0xb3f8fa53, 0x0004, 0x438e, 0x90, 0x03, 0x51, 0xa4, 0x6e, 0x13, 0x9b, 0xfc, 2);
 DEFINE_PROPERTYKEY(PKEY_Device_DeviceIdHiddenKey2, 0x83DA6326, 0x97A6, 0x4088, 0x94, 0x53, 0xA1, 0x92, 0x3F, 0x57, 0x3B, 0x29, 3);
 
-LONGLONG TimeStamp::GetMilisecs() const
-{
-	LONGLONG freq = GetPerformanceFreq();
-	if (!freq)
-		return 0;
-
-	return (perfCount*1000) / freq;
-}
-
-LONGLONG TimeStamp::GetMicrosecs() const
-{
-	LONGLONG freq = GetPerformanceFreq();
-	if (!freq)
-		return 0;
-
-	return (perfCount * 1000) / (freq/1000);
-}
-
 double TimeStamp::GetSeconds() const
 {
-	LONGLONG microsecs = GetMicrosecs();
-	LONGLONG secs = microsecs / 1000000;
-	microsecs -= (secs * 1000000);
-
-	return (double)secs + (((double)microsecs) / 1000000.0);
+	static const double secondsPerTick = [] {
+		LARGE_INTEGER freq{};
+		return QueryPerformanceFrequency(&freq) && freq.QuadPart ? 1.0 / freq.QuadPart : 0.0;
+	}();
+	return perfCount * secondsPerTick;
 }
 
-TimeStamp TimeStamp::operator - (const TimeStamp& other)
+TimeStamp TimeStamp::operator - (const TimeStamp& other) const
 {
 	return TimeStamp(perfCount - other.perfCount);
-}
-
-LONGLONG TimeStamp::GetPerformanceFreq() const
-{
-	static LARGE_INTEGER freq{};
-	if (freq.QuadPart == 0)
-	{
-		QueryPerformanceFrequency(&freq);
-	}
-	return freq.QuadPart;
-}
-
-std::string ConvertWStrToStr(const std::wstring& wstr)
-{
-	return AudioUtf8(wstr);
-}
-
-
-std::string ConvertWStrToStr(const wchar_t* keyName)
-{
-	if (!keyName) return {};
-	std::wstring ws(keyName);
-	return ConvertWStrToStr(ws);
-}
-
-std::string ConvertWStrToStr(const char* keyName)
-{
-	return std::string(keyName);
-}
-
-std::wstring ConvertToWstr(LPWSTR str)
-{
-	return std::wstring((const wchar_t*)str);
-}
-
-std::string IID2String(REFIID iid)
-{
-	std::string ret;
-
-	LPOLESTR iidStr = nullptr;
-	StringFromIID(iid, &iidStr);
-
-	if (iidStr)
-	{
-#if defined(_WIN32) && !defined(OLE2ANSI)
-		std::wstring wStr( (wchar_t*) iidStr);
-		ret = ConvertWStrToStr(wStr);
-#else
-		ret = iidStr;
-#endif
-		CoTaskMemFree(iidStr);
-	}
-
-	return ret;
 }
 
 const char* Dataflow2String(EDataFlow dataFlow)
@@ -212,14 +142,12 @@ std::ostream & operator<<(std::ostream & os, REFPROPERTYKEY key)
 
 std::ostream & operator<<(std::ostream & os, const wchar_t* wStr)
 {
-	std::string propName = ConvertWStrToStr(wStr);
-	os << propName.c_str();
-	return os;
+	return wStr ? os << AudioUtf8(wStr) : os;
 }
 
-std::ostream & operator<<(std::ostream & os, const std::wstring wStr)
+std::ostream & operator<<(std::ostream & os, const std::wstring& wStr)
 {
-	return os << wStr.c_str();
+	return os << AudioUtf8(wStr);
 }
 
 std::ostream & operator<<(std::ostream & os, const WAVEFORMATEX& fmt)
@@ -349,19 +277,14 @@ std::ostream & operator<<(std::ostream & os, ASIOSampleType sampleType)
 	return os;
 }
 
-std::ostream & operator<<(std::ostream & os, const TimeStamp& time)
-{
-	return os << time.GetSeconds();
-}
-
 REFERENCE_TIME MilisecsToRefTime(LONGLONG ms)
 {
 	return ms * 10000;
 }
 
-LONGLONG RefTimeToMilisecs(const REFERENCE_TIME& time)
+double RefTimeToMilisecs(const REFERENCE_TIME& time)
 {
-	return time / 10000;
+	return time / 10000.0;
 }
 
 LONGLONG DurationToAudioFrames(const REFERENCE_TIME& time, DWORD sampleRate)
@@ -431,6 +354,10 @@ WORD GetAsioSampleTypeNumBytes(ASIOSampleType sampleType)
 	case ASIOSTInt24LSB:
 		return 3;
 	case ASIOSTInt32LSB:
+	case ASIOSTInt32LSB16:
+	case ASIOSTInt32LSB18:
+	case ASIOSTInt32LSB20:
+	case ASIOSTInt32LSB24:
 	case ASIOSTFloat32LSB:
 		return 4;
 	case ASIOSTFloat64LSB:

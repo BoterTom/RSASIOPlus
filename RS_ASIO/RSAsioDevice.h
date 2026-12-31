@@ -53,7 +53,6 @@ public:
 	float GetEndpointVolumeLevelScalar() const;
 
 	bool SetMasterVolumeLevelScalar(float fLevel);
-	float GetMasterVolumeLevelScalar() const;
 
 	bool GetSoftwareVolumeScalar(float* pOutScalar) const;
 

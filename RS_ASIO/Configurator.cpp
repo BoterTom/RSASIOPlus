@@ -3,14 +3,12 @@
 #include "RSAggregatorDeviceEnum.h"
 #include "RSAsioDeviceEnum.h"
 #include "Configurator.h"
-#include "AsioHelpers.h"
-#include "AsioSharedHost.h"
 
 static void LoadConfigIni(RSConfig& out);
 
-static RSConfig& GetConfig()
+static const RSConfig& GetConfig()
 {
-	static RSConfig config = []()
+	static const RSConfig config = []()
 	{
 		RSConfig loaded;
 		LoadConfigIni(loaded);
@@ -47,40 +45,31 @@ static void AddWasapiDevices(RSAggregatorDeviceEnum& rsEnum, bool enableOutputs,
 	if (SUCCEEDED(hr) && wasapiEnum)
 	{
 		ScopedInterface<IMMDeviceEnumerator> owner(wasapiEnum);
-        rsEnum.AddDeviceEnumerator(owner.get(),enableOutputs,enableInputs);
+		rsEnum.AddDeviceEnumerator(owner.get(), enableOutputs, enableInputs);
 	}
-}
-
-static void AddAsioDevices(RSAggregatorDeviceEnum& rsEnum, bool enableOutputs, bool enableInputs)
-{
-	ScopedInterface<RSAsioDeviceEnum> asioEnum(new RSAsioDeviceEnum());
-	asioEnum->SetConfig(GetConfig().asioConfig);
-
-	rsEnum.AddDeviceEnumerator(asioEnum.get(), enableOutputs, enableInputs);
 }
 
 void SetupDeviceEnumerator(RSAggregatorDeviceEnum& rsEnum)
 {
-	RSConfig& config = GetConfig();
-
+	const auto& config = GetConfig();
+	bool wasapiOutputs = config.enableWasapiOutputs.value_or(false);
+	bool asioOutput = config.enableAsioOutput;
 	if (!config.enableWasapiOutputs.has_value())
 	{
-		if (IDYES == MessageBoxA(GetGameWindow(), "Use WASAPI output only?", "RS ASIO", MB_YESNO | MB_ICONQUESTION | MB_SYSTEMMODAL | MB_SETFOREGROUND))
-		{
-			config.enableWasapiOutputs = true;
-			config.enableAsioOutput = false;
-		}
-		else
-		{
-			config.enableWasapiOutputs = false;
-		}
+		// Ask once, even if several clients enumerate devices concurrently.
+		static const bool wasapiOnly = IDYES == MessageBoxA(GetGameWindow(), "Use WASAPI output only?",
+			"RS ASIO", MB_YESNO | MB_ICONQUESTION | MB_SYSTEMMODAL | MB_SETFOREGROUND);
+		wasapiOutputs = wasapiOnly;
+		if (wasapiOnly) asioOutput = false;
 	}
 
-	if (config.enableAsioOutput || config.enableAsioInputs)
+	if (asioOutput || config.enableAsioInputs)
 	{
-		AddAsioDevices(rsEnum, config.enableAsioOutput, config.enableAsioInputs);
+		ScopedInterface<RSAsioDeviceEnum> asioEnum(new RSAsioDeviceEnum());
+		asioEnum->SetConfig(config.asioConfig, asioOutput, config.enableAsioInputs);
+		rsEnum.AddDeviceEnumerator(asioEnum.get(), asioOutput, config.enableAsioInputs);
 	}
-	AddWasapiDevices(rsEnum, config.enableWasapiOutputs.value_or(false), config.enableWasapiInputs);
+	AddWasapiDevices(rsEnum, wasapiOutputs, config.enableWasapiInputs);
 }
 
 std::wstring GetConfigFilePath()
@@ -96,9 +85,8 @@ static std::string trimString(const std::string& s)
 	return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
 }
 
-static std::string toLowerString(const std::string s)
+static std::string toLowerString(std::string res)
 {
-	std::string res = s;
 	std::transform(res.begin(), res.end(), res.begin(), [](unsigned char c) { return std::tolower(c); });
 	return res;
 }

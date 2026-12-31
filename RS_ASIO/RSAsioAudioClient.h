@@ -55,6 +55,10 @@ public:
 
 protected:
 	bool OnAsioBufferSwitch(unsigned buffIdx,unsigned syncGeneration) override;
+	void OnAsioInvalidated() override
+	{
+		if (m_IsStarted.load() && m_EventHandle) SetEvent(m_EventHandle);
+	}
     bool IsCapture() const override { return m_CaptureClient!=nullptr; }
 
 private:
@@ -70,10 +74,11 @@ private:
     uint64_t m_firstFrameQpc=0, m_captureTicks=0;
     long m_cachedLatency=-1;
     unsigned m_seenSync=0;
-    double m_ticksPerFrame=0;
+    double m_ticksPerFrame=0, m_captureDelay=0;
     std::unique_ptr<AudioTiming> m_submitTime;
     template<class> friend class RSAsioAudioClientServiceBase;
 	void UpdateChannelMap();
+	void LogRoutes(bool output, bool resample, bool monoInput) const;
 	void ResetResamplerState();
 
 	RSAsioDevice& m_AsioDevice;
@@ -106,9 +111,11 @@ private:
 	float m_previousGain = -1;
 	bool m_PendingRenderNotify = false;
 	bool m_debug = false;
-	bool m_fastFloat = false;
+	enum class DirectPath { Generic, FloatAvx2, Pcm16Sse2 };
+	DirectPath m_directPath = DirectPath::Generic;
 	bool m_avxRender = false;
 	WORD m_validBits = 0;
+	AudioProcessing::Converter m_captureConvert = nullptr;
 	struct Route { ASIOBufferInfo* buffer; ASIOSampleType type; WORD bytes; int mix; AudioProcessing::Converter raw, scaled; };
 	std::vector<Route> m_routes;
 	std::vector<AsioSharedHost::Output> m_unusedOutputs;
